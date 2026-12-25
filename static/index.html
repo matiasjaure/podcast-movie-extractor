@@ -31,8 +31,8 @@ button:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .row>input,.row>select{flex:1;min-width:160px;width:auto}
 details{margin-top:12px;color:var(--mute)}
-.movie{display:grid;grid-template-columns:120px 1fr;gap:16px;background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px;position:relative}
-.movie img,.movie .noposter{width:120px;aspect-ratio:2/3;object-fit:cover;border-radius:8px;background:var(--card2)}
+.movie{display:grid;grid-template-columns:92px 1fr;gap:14px;background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px;position:relative}
+.movie img,.movie .noposter{width:92px;aspect-ratio:2/3;object-fit:cover;border-radius:8px;background:var(--card2)}
 .movie .noposter{display:flex;align-items:center;justify-content:center;font-size:34px}
 .movie h3{margin:0;font-size:18px;padding-right:30px}
 .movie .orig{color:var(--mute);font-size:13px}
@@ -44,14 +44,19 @@ details{margin-top:12px;color:var(--mute)}
 .tagline{font-style:italic;color:var(--mute);margin:4px 0}
 dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:8px 0;font-size:13px}
 dt{color:var(--mute)} dd{margin:0}
-.mention{background:var(--card2);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:14px}
+.mention{background:var(--card2);border-radius:10px;padding:8px 12px;margin:8px 0;font-size:14px}
 .mention h4{margin:0 0 4px;font-size:13px;color:var(--mute);font-weight:600}
 .mention p{margin:0 0 8px}
 .mention blockquote{margin:8px 0 0;padding-left:10px;border-left:2px solid var(--mute);color:var(--mute);font-size:13px}
 .mention blockquote p{margin:4px 0 0}
 .mention .key{color:var(--fg)}
 .mention mark{background:color-mix(in srgb,var(--acc) 28%,transparent);color:inherit;font-weight:600;border-radius:3px;padding:0 2px}
-.mention details{margin-top:4px}
+.mention details,.about{margin-top:4px;font-size:13px}
+.mention details>p,.about .overview,.about dd{color:var(--fg)}
+.mention .brief{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.mention details>p{margin:8px 0}
+.mention .chip i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+summary{cursor:pointer}
 .passage{max-height:32vh;overflow:auto;margin:0 0 14px}
 .passage blockquote{margin-top:0}
 .mention time{color:var(--fg);font-variant-numeric:tabular-nums;font-weight:600;margin-right:4px}
@@ -108,14 +113,14 @@ body:has(.sky.full){overflow:hidden}
 @media(prefers-reduced-motion:reduce){.edge{animation:none}.node,.edge{transition:none}}
 @media(max-width:760px){.sky{grid-template-columns:1fr}.sky-side{border-left:0;border-top:1px solid #ffffff1f;max-height:none}
   .sky.full{grid-template-rows:minmax(0,1fr) auto}.sky.full .sky-side{max-height:34vh}.sky.full .sky-legend{display:none}}
-.fix{margin-top:10px;padding:5px 12px;font-size:13px;font-weight:400}
+.fix{padding:4px 10px;font-size:13px;font-weight:400}
 .pick{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:18px}
 .pick::backdrop{background:#000a}
 .pick .found{display:block;width:100%;background:none;color:var(--fg);font-weight:400;text-align:left;border-radius:8px;padding:8px;display:grid;grid-template-columns:46px 1fr;gap:12px}
 .pick .found:hover,.pick .found:focus-visible{background:var(--card2)}
 .pick .found img,.pick .found i{width:46px;height:69px;object-fit:cover;border-radius:4px;background:var(--card2)}
 .pick .found .small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.links{display:flex;gap:12px;flex-wrap:wrap;font-size:14px;font-weight:600}
+.links{align-items:center;margin-top:8px;display:flex;gap:4px 12px;flex-wrap:wrap;font-size:14px;font-weight:600}
 .links a.imdb{color:var(--imdb)}
 .x{position:absolute;top:10px;right:10px;background:transparent;color:var(--mute);border:0;font-size:20px;padding:2px 8px}
 .lists{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
@@ -176,7 +181,7 @@ h2{font-size:18px;margin:4px 0 12px}
 .cmp tr.diff td{font-weight:600}
 .cmp .senti-bar{min-width:70px;margin:8px 8px 2px 0}
 @media(max-width:560px){.form2{grid-template-columns:1fr}}
-@media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
+@media(max-width:560px){.movie{grid-template-columns:64px 1fr;gap:10px;padding:12px}.movie img,.movie .noposter{width:64px}}
 </style>
 </head>
 <body>
@@ -286,12 +291,22 @@ const passageHtml = q => `${(q.before || []).map(t => turnHtml("near", t.speaker
 const hasPassage = q => !!(q.before?.length || q.after?.length);
 const quoteHtml = q => `<blockquote>${timeHtml(q)}${hasPassage(q) && q.said ? passageHtml(q)
   : `${q.speaker ? `<b>${esc(q.speaker)}:</b> ` : ""}«…${quoteText(q)}…»${hasPassage(q) ? `<details><summary>Ver la conversación</summary>${passageHtml(q)}</details>` : ""}`}</blockquote>`;
+// One line per opinion, for the closed card.
+function opinionChips(m) {
+  const chip = (v, name) => `<span class="chip"><i style="background:${ringColor(v)}"></i>${esc(name)} ${signed(v)}</span>`;
+  const ops = (m.opinions || []).filter(o => o.speaker);
+  if (ops.length) return ops.map(o => chip(clampScore(o.sentiment), o.speaker)).join("");
+  return Number.isFinite(m.sentiment) ? chip(clampScore(m.sentiment), "Opinión") : "";
+}
+// Closed: where the title is said and who liked it. Open: the whole conversation.
 function mentionHtml(m) {
-  const quotes = (m.mentions || []).map(quoteHtml).join("") ||
-    (m.mentioned_as && m.mentions ? `<p class="small mute">No se encontró en la transcripción el momento en que se la nombra.</p>` : "");
-  if (!m.mentioned_as && !m.context && !quotes) return "";
+  const all = m.mentions || [], main = all.find(q => q.said) || all[0], chips = opinionChips(m);
+  if (!m.mentioned_as && !m.context && !main) return "";
+  const missing = m.mentioned_as && m.mentions && !main ? `<p class="small mute">No se encontró en la transcripción el momento en que se la nombra.</p>` : "";
   return `<section class="mention"><h4>En el podcast${m.mentioned_as ? `, como «${esc(m.mentioned_as)}»` : ""}</h4>
-    ${m.context ? `<p>${esc(m.context)}</p>` : ""}${sentimentHtml(m)}${quotes}</section>`;
+    ${main ? `<p class="brief">${timeHtml(main)}${main.speaker ? `<b>${esc(main.speaker)}:</b> ` : ""}«…${quoteText(main)}…»</p>` : `<p class="brief">${esc(m.context)}</p>`}
+    ${chips ? `<div class="chips">${chips}</div>` : ""}
+    <details><summary>Qué dijeron</summary>${m.context && main ? `<p>${esc(m.context)}</p>` : ""}${sentimentHtml(m)}${all.map(quoteHtml).join("")}${missing}</details></section>`;
 }
 // ---------- who is who
 const speakersOf = movies => [...new Set(movies.flatMap(m => [...(m.opinions || []), ...(m.mentions || []).flatMap(q => [q, ...(q.before || []), ...(q.after || [])])].map(x => x.speaker)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
@@ -762,7 +777,7 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
   const title = esc(m.title);
   const orig = m.original_title && m.original_title !== m.title ? `<div class="orig">${esc(m.original_title)}</div>` : "";
   const meta = [m.year, hm(m.runtime), (m.countries || []).join(", "), m.original_language && m.original_language.toUpperCase()].filter(Boolean).map(esc).join(" · ");
-  const rating = m.rating ? `<span class="rating">★ ${esc(m.rating)}</span> <span class="small mute">(${esc(Number(m.vote_count || 0).toLocaleString("es"))} votos TMDB)</span>` : "";
+  const rating = m.rating ? `<span class="rating">★ ${esc(m.rating)}</span> <span class="small">(${esc(Number(m.vote_count || 0).toLocaleString("es"))} votos TMDB)</span>` : "";
   const genres = (m.genres || []).map(g => `<span class="chip">${esc(g)}</span>`).join("");
   const rows = [["Dirección", m.directors], ["Guion", m.writers], ["Reparto", m.cast], ["Estreno", m.release_date ? [fmtDate(m.release_date)] : []]]
     .filter(([, v]) => v && v.length).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v.join(", "))}</dd>`).join("");
@@ -774,15 +789,14 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
     ${poster ? `<img src="${esc(poster)}" alt="Póster de ${title}" loading="lazy">` : `<div class="noposter">🎞️</div>`}
     <div>
       <h3>${title}</h3>${orig}
-      <div class="meta">${meta}</div>
-      ${rating}
-      <div class="chips">${genres}</div>
+      <div class="meta">${[meta, rating].filter(Boolean).join(" · ")}</div>
       ${mentionHtml(m)}
-      ${m.tagline ? `<div class="tagline">${esc(m.tagline)}</div>` : ""}
-      ${m.overview ? `<div class="overview">${esc(m.overview)}</div>` : ""}
-      ${rows ? `<dl>${rows}</dl>` : ""}
-      <div class="links">${links}</div>
-      ${fixable ? fixButton(index, "No es esta película") : ""}
+      ${genres || m.tagline || m.overview || rows ? `<details class="about"><summary>Sobre la película</summary>
+        ${genres ? `<div class="chips">${genres}</div>` : ""}
+        ${m.tagline ? `<div class="tagline">${esc(m.tagline)}</div>` : ""}
+        ${m.overview ? `<div class="overview">${esc(m.overview)}</div>` : ""}
+        ${rows ? `<dl>${rows}</dl>` : ""}</details>` : ""}
+      <div class="links">${links}${fixable ? fixButton(index, "No es esta película") : ""}</div>
     </div>
     ${removable ? `<button class="x" title="Quitar de la lista" data-remove="${index}">×</button>` : ""}
   </article>`;
