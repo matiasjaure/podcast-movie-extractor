@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import urllib.error
 from contextlib import contextmanager
 import os
@@ -61,24 +60,19 @@ def friendly_error(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
 
 
-def worker(job_id: str, source: Path, model: str, keys: dict, cached: Path):
+def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], cache: Path):
     job = jobs[job_id]
     out = ROOT / job_id
     try:
         if run_lock.locked():
             job.update(status="En cola, esperando a que termine otro audio…")
         with run_lock:
-            if cached.exists():
-                shutil.copy(cached, out / "transcript.txt")  # run_pipeline reuses it
             movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m),
-                                     warn=lambda m: job.update(warning=m), **keys)
+                                     warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
+                                     names=names, cache=cache, **keys)
         job.update(state="done", status="Listo", movies=[m.to_dict() for m in movies])
     except Exception as e:  # surface any failure in the UI
         job.update(state="error", status=friendly_error(e))
-    finally:
-        if (out / "transcript.txt").exists() and not cached.exists():
-            TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
-            shutil.copy(out / "transcript.txt", cached)
 
 
 def check_keys(anthropic_key: str | None, tmdb_key: str | None) -> str | None:
@@ -134,9 +128,9 @@ def create_job():
     source = dest / name
     f.save(source)
     digest = hashlib.sha256(source.read_bytes()).hexdigest()[:32]
-    cached = TRANSCRIPTS / f"{digest}-{model}.txt"
+    names = request.form.get("speakers", "").split(",")
     jobs[job_id] = {"state": "running", "status": "Empezando…", "name": Path(name).stem}
-    threading.Thread(target=worker, args=(job_id, source, model, keys, cached), daemon=True).start()
+    threading.Thread(target=worker, args=(job_id, source, model, keys, names, TRANSCRIPTS / digest), daemon=True).start()
     return jsonify(id=job_id)
 
 

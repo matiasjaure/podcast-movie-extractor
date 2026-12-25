@@ -2,7 +2,8 @@
 """Spanish podcast (.mp3/.m4a) -> transcript -> movies mentioned -> IMDb/Letterboxd lists.
 
 Pipeline:
-  1. Transcribe with faster-whisper (local, language forced to Spanish).
+  1. Transcribe with faster-whisper (local, language forced to Spanish), tell the voices
+     apart with sherpa-onnx (local too) and let Claude work out each voice's name.
   2. Ask Claude to extract every film mentioned (Spanish or English titles).
   3. Resolve each one on TMDB (gives the IMDb id) and write:
        movies.md   nicely formatted list with IMDb + Letterboxd links
@@ -22,6 +23,7 @@ import sys
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 
@@ -51,13 +53,19 @@ Para cada película:
 - title_original: título original (normalmente inglés) o null si no lo sabes.
 - title_mentioned: como se dijo en el podcast.
 - year: año de estreno o null.
-- context: una o dos frases (<=300 caracteres) que expliquen a cuento de qué se nombra y qué se dice de ella.
+- context: de una a tres frases (<=400 caracteres) que expliquen a cuento de qué se nombra y quién dice qué
+  («Fio la recomienda porque…; Calo dice que…»).
 - quotes: de 1 a 3 pasajes donde se nombra o se opina de ella, de 10 a 60 palabras cada uno. Cópialos
   LITERALMENTE de la transcripción, con sus errores y sin las marcas de tiempo [h:mm:ss].
-- sentiment: qué opinan de la película quienes hablan, de -1 (la detestan) a 1 (les encanta); 0 si la
-  opinión es mixta o tibia. Usa null si solo se nombra y nadie opina: no deduzcas la opinión de la
-  fama de la película ni de que su argumento sea triste u oscuro.
-- sentiment_reason: qué se dice que justifica ese valor (<=160 caracteres), o "" si sentiment es null.
+- opinions: una entrada por cada persona que opina de la película; vacía si solo se nombra. No deduzcas
+  la opinión de la fama de la película ni de que su argumento sea triste u oscuro.
+  - speaker: quién opina, copiado tal cual de la etiqueta de sus líneas, o null si las líneas no tienen etiqueta.
+  - sentiment: de -1 (la detesta) a 1 (le encanta); 0 si su opinión es mixta o tibia.
+  - says: qué dice, empezando por quién («Fio dice que lloró con el final», <=160 caracteres).
+
+Quién dijo algo importa mucho. Cada línea empieza con la etiqueta de quien habla («Fio: …» o «Voz 2: …»);
+atribuye cada cosa a esa etiqueta, nunca a otra persona. Si alguien cuenta lo que opina un tercero, no es
+su propia opinión. Si las líneas no tienen etiquetas, no nombres a nadie: escribe «dicen que…».
 
 Si no hay películas, devuelve la lista vacía."""
 
@@ -74,8 +82,18 @@ Arma el mapa conceptual que las conecta.
   «saga» si son de la misma saga o universo.
   «why» lo explica en una frase (<=160 caracteres).
 
+Si la relación sale del podcast, di en «why» quién la hace, según la etiqueta de su línea («Calo las compara…»).
 Incluye solo relaciones de las que estés seguro. No menciones director, guionista o actores en común:
 eso ya se calcula aparte. Si no hay relaciones, devuelve listas vacías."""
+
+
+NAMES_PROMPT = """Abajo tienes la transcripción de un podcast. Cada línea lleva la etiqueta de la voz que habla
+(«Voz 1», «Voz 2»…), separada automáticamente por el sonido. Averigua cómo se llama cada voz.
+
+Pistas: quien dice «soy X» es X; si una voz llama a otra por su nombre («¿y vos, X?», «gracias, X»), X es la
+OTRA voz, normalmente la que responde. Una persona nombrada puede no estar presente. Da a cada voz el nombre o
+apodo con que la llaman en el programa, o null si no hay pistas claras: es mejor null que un nombre equivocado.
+Si dos voces son claramente la misma persona, repite el nombre."""
 
 
 def _schema(**props) -> dict:
@@ -95,7 +113,8 @@ def _nullable(t: dict) -> dict:
 
 EXTRACT_SCHEMA = _schema(movies=_array(_schema(
     title_original=_nullable(STR), title_mentioned=STR, year=_nullable(INT), context=STR,
-    quotes=_array(STR), sentiment=_nullable(NUM), sentiment_reason=STR)))
+    quotes=_array(STR), opinions=_array(_schema(speaker=_nullable(STR), sentiment=NUM, says=STR)))))
+NAMES_SCHEMA = _schema(voices=_array(_schema(voice=INT, name=_nullable(STR))))
 LINK_KINDS = ("podcast", "influence", "saga")
 RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
@@ -111,20 +130,130 @@ def timestamp(seconds: float) -> str:
     return f"{m // 60}:{m % 60:02}:{sec:02}"
 
 
-def transcribe(audio: Path, model_size: str, progress=lambda msg: None) -> str:
+def transcribe(audio, model_size: str, progress=lambda msg: None) -> list[list]:
+    """Whisper segments, each a list of [start, end, word]. `audio`: 16 kHz mono samples."""
     from faster_whisper import WhisperModel
 
     if model_size not in _models:
         progress(f"Cargando modelo {model_size}…")
         _models[model_size] = WhisperModel(model_size, compute_type="auto")
     model = _models[model_size]
-    segments, info = model.transcribe(str(audio), language="es", vad_filter=True)
+    segments, info = model.transcribe(audio, language="es", vad_filter=True, word_timestamps=True)
     total = info.duration or 1
+    out = []
+    for seg in segments:
+        out.append([[round(float(w.start), 2), round(float(w.end), 2), w.word.strip()] for w in seg.words or []])
+        progress(f"Transcribiendo… {min(seg.end / total, 1):.0%}")
+    return [seg for seg in out if seg]
+
+
+# Both are downloaded once from Hugging Face (~35 MB). The Dockerfile bakes the same files in.
+SEGMENTATION = ("csukuangfj/sherpa-onnx-pyannote-segmentation-3-0", "model.onnx")
+VOICE_PRINT = ("csukuangfj/speaker-embedding-models", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx")
+
+
+def diarize(audio, speakers: int = 0, progress=lambda msg: None) -> list[list]:
+    """Who speaks when: [start, end, voice number]. `speakers`: how many people, 0 = find out."""
+    import sherpa_onnx as so
+    from huggingface_hub import hf_hub_download
+
+    progress("Distinguiendo las voces…")
+    threads = os.cpu_count() or 1
+    engine = so.OfflineSpeakerDiarization(so.OfflineSpeakerDiarizationConfig(
+        segmentation=so.OfflineSpeakerSegmentationModelConfig(
+            pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=hf_hub_download(*SEGMENTATION)),
+            num_threads=threads),
+        embedding=so.SpeakerEmbeddingExtractorConfig(model=hf_hub_download(*VOICE_PRINT), num_threads=threads),
+        clustering=so.FastClusteringConfig(num_clusters=speakers or -1, threshold=0.7),
+        min_duration_on=0.3, min_duration_off=0.5))
+
+    def on_chunk(done: int, total: int) -> int:
+        progress(f"Distinguiendo las voces… {done / max(total, 1):.0%}")
+        return 0
+
+    turns = engine.process(audio, callback=on_chunk).sort_by_start_time()
+    return [[round(t.start, 2), round(t.end, 2), t.speaker] for t in turns]
+
+
+def label_words(segments: list[list], turns: list[list]) -> str:
+    """Transcript with one line per turn: "[h:mm:ss] Voz 1: text" (no voice without `turns`)."""
+    def voice(start, end):
+        # Largest overlap; a word that falls in a gap goes to the closest turn.
+        return max(turns, key=lambda t: min(end, t[1]) - max(start, t[0]))[2]
+
+    number: dict[int, int] = {}  # voices are numbered in order of appearance
     lines = []
     for seg in segments:
-        lines.append(f"[{timestamp(seg.start)}] {seg.text.strip()}")
-        progress(f"Transcribiendo… {min(seg.end / total, 1):.0%}")
+        who = [voice(w[0], w[1]) if turns else None for w in seg]
+        for i in range(1, len(who) - 1):  # a lone word inside somebody's sentence is noise
+            if who[i - 1] == who[i + 1]:
+                who[i] = who[i - 1]
+        start = 0
+        for i in range(1, len(seg) + 1):
+            if i == len(seg) or who[i] != who[start]:
+                label = f"Voz {number.setdefault(who[start], len(number) + 1)}: " if turns else ""
+                lines.append(f"[{timestamp(seg[start][0])}] {label}{' '.join(w[2] for w in seg[start:i])}")
+                start = i
     return "\n".join(lines)
+
+
+def _cached(path: Path, compute):
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    data = compute()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn) -> str:
+    """audio -> transcript with voices. Each slow step is cached on its own, so retrying with
+    other names or another number of people doesn't transcribe again."""
+    from faster_whisper.audio import decode_audio
+
+    samples = []
+
+    def audio():
+        if not samples:
+            samples.append(decode_audio(str(source)))
+        return samples[0]
+
+    segments = _cached(cache / f"words-{model}.json", lambda: transcribe(audio(), model, progress))
+    try:
+        turns = _cached(cache / f"voices-{speakers}.json", lambda: diarize(audio(), speakers, progress))
+    except Exception as e:  # an unlabelled transcript is still useful
+        print(f"diarize: {type(e).__name__}: {e}", file=sys.stderr)
+        warn("No se pudieron distinguir las voces, así que no se indica quién dijo cada cosa.")
+        turns = []
+    return label_words(segments, turns)
+
+
+def clean_names(names: list[str]) -> list[str]:
+    return list(dict.fromkeys(n for n in (re.sub(r"[\s:\[\]]+", " ", x).strip()[:40] for x in names) if n))[:10]
+
+
+def name_voices(transcript: str, names: list[str], api_key: str | None = None) -> str:
+    """Replaces "Voz N" labels with names, where the conversation makes clear who is who."""
+    import anthropic
+
+    label = re.compile(r"^(\[[\d:]+\] )Voz (\d+)(?=: )", re.M)
+    voices = {int(n) for _, n in label.findall(transcript)}
+    if not voices:
+        return transcript
+    hint = f"\n\nQuienes hablan son: {', '.join(names)}. Usa esos nombres, escritos así." if names else ""
+    data = ask_json(anthropic.Anthropic(api_key=api_key),
+                    f"{NAMES_PROMPT}{hint}\n\n<transcripcion>\n{transcript}\n</transcripcion>", NAMES_SCHEMA, "voces")
+    spelling = {n.casefold(): n for n in names}
+    who: dict[int, str] = {}
+    for v in data["voices"]:
+        name = (clean_names([v["name"] or ""]) or [""])[0]
+        if v["voice"] in voices and name:
+            who[v["voice"]] = spelling.get(name.casefold(), name)
+    # With everybody identified but one, the voice and the name left over go together.
+    left_voices, left_names = voices - who.keys(), [n for n in names if n not in who.values()]
+    if len(voices) == len(names) and len(left_voices) == len(left_names) == 1:
+        who[left_voices.pop()] = left_names[0]
+    return label.sub(lambda m: m[1] + who.get(int(m[2]), f"Voz {m[2]}"), transcript)
 
 
 # ----------------------------------------------------------------- extraction
@@ -159,6 +288,25 @@ def ask_json(client, prompt: str, schema: dict, what: str) -> dict:
 
 
 STAMP = re.compile(r"^\[(\d+:\d\d:\d\d)\]\s*")
+LABEL = re.compile(r"^([^\W\d_][\w .'’-]{0,39}):\s+")
+
+
+def split_line(line: str) -> tuple[str, str, str]:
+    """"[0:01:02] Fio: hola" -> ("0:01:02", "Fio", "hola"); missing parts are ""."""
+    m = STAMP.match(line)
+    rest = line[m.end():] if m else line
+    who = LABEL.match(rest)
+    return m.group(1) if m else "", who.group(1) if who else "", rest[who.end():] if who else rest
+
+
+def speakers_in(transcript: str) -> set[str]:
+    """Labels used by the lines. In a hand-made .txt, a colon after a word isn't a speaker unless it recurs."""
+    count: dict[str, int] = {}
+    for line in transcript.splitlines():
+        time, who, _ = split_line(line)
+        if who:
+            count[who] = count.get(who, 0) + (3 if time else 1)
+    return {who for who, n in count.items() if n >= 3}
 
 
 class QuoteFinder:
@@ -167,14 +315,16 @@ class QuoteFinder:
 
     ANCHOR = 5  # consecutive words that must match
 
-    def __init__(self, transcript: str):
+    def __init__(self, transcript: str, speakers: set[str] = frozenset()):
         self.words: list[str] = []
-        self.times: list[str] = []
+        self.source: list[tuple[str, str]] = []  # (time, speaker) of each word
         for line in transcript.splitlines():
-            m = STAMP.match(line)
-            for w in (line[m.end():] if m else line).split():
+            time, who, text = split_line(line)
+            if who not in speakers:
+                who, text = "", f"{who}: {text}" if who else text
+            for w in text.split():
                 self.words.append(w)
-                self.times.append(m.group(1) if m else "")
+                self.source.append((time, who))
         self.keys = [self.key(w) for w in self.words]
         self.index: dict[tuple, int] = {}
         for i in range(len(self.keys) - self.ANCHOR + 1):
@@ -190,7 +340,11 @@ class QuoteFinder:
             pos = self.index.get(tuple(q[i:i + self.ANCHOR]))
             if pos is not None:
                 start, end = max(pos - i, 0), min(pos - i + len(q), len(self.words))
-                return {"time": self.times[start], "quote": " ".join(self.words[start:end])}
+                # A quote has one author: keep the longest stretch by the same person.
+                runs = [list(g) for _, g in groupby(range(start, end), key=lambda k: self.source[k][1])]
+                best = max(runs, key=len)
+                time, who = self.source[best[0]]
+                return {"time": time, "speaker": who, "quote": " ".join(self.words[k] for k in best)}
         return None
 
 
@@ -201,12 +355,21 @@ def merge_mentions(a: dict, b: dict) -> None:
     """Fold a second appearance of the same movie into the first one."""
     seen = {m["quote"] for m in a["mentions"]}
     a["mentions"] = (a["mentions"] + [m for m in b["mentions"] if m["quote"] not in seen])[:MAX_MENTIONS]
-    sa, sb = a.get("sentiment"), b.get("sentiment")
-    if sb is None:
-        return
-    if sa is None or abs(sb) > abs(sa):
-        a["sentiment_reason"] = b.get("sentiment_reason") or ""
-    a["sentiment"] = sb if sa is None else round((sa + sb) / 2, 2)
+    a["opinions"] = merge_opinions(a.get("opinions", []) + b.get("opinions", []))
+
+
+def merge_opinions(opinions: list[dict]) -> list[dict]:
+    """One opinion per person: scores are averaged and what they said is kept."""
+    by: dict[str, list[dict]] = {}
+    for o in opinions:
+        by.setdefault(o["speaker"], []).append(o)
+    return [{"speaker": who, "sentiment": round(sum(o["sentiment"] for o in os_) / len(os_), 2),
+             "says": " ".join(dict.fromkeys(o["says"] for o in os_ if o["says"]))} for who, os_ in by.items()]
+
+
+def overall(opinions: list[dict]) -> float | None:
+    """The movie's score: everybody counts the same. None = named without an opinion."""
+    return round(sum(o["sentiment"] for o in opinions) / len(opinions), 2) if opinions else None
 
 
 def extract_movies(transcript: str, progress=lambda msg: None, api_key: str | None = None) -> list[dict]:
@@ -215,19 +378,21 @@ def extract_movies(transcript: str, progress=lambda msg: None, api_key: str | No
     client = anthropic.Anthropic(api_key=api_key)  # None -> ANTHROPIC_API_KEY
     found: dict[str, dict] = {}
     parts = list(chunks(transcript))
+    speakers = speakers_in(transcript)
     for i, part in enumerate(parts, 1):
         progress(f"Buscando películas en el texto… {i}/{len(parts)}")
         data = ask_json(client, f"{EXTRACT_PROMPT}\n\n<transcripcion>\n{part}\n</transcripcion>",
                         EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
-        finder = QuoteFinder(part)
+        finder = QuoteFinder(part, speakers)
         for item in data["movies"]:
             name = item.get("title_original") or item.get("title_mentioned")
             if not name:
                 continue
             quotes = [q for q in map(finder.find, item.pop("quotes", [])) if q]
             item["mentions"] = list({q["quote"]: q for q in quotes}.values())
-            if item.get("sentiment") is not None:
-                item["sentiment"] = max(-1, min(1, item["sentiment"]))
+            item["opinions"] = merge_opinions([
+                {"speaker": o["speaker"] if o["speaker"] in speakers else "",
+                 "sentiment": max(-1, min(1, o["sentiment"])), "says": o["says"]} for o in item["opinions"]])
             key = name.casefold().strip()
             if key in found:
                 merge_mentions(found[key], item)
@@ -376,9 +541,9 @@ class Movie:
     poster_url: str = ""
     backdrop_url: str = ""
     trailer_url: str = ""
-    mentions: list[dict] = field(default_factory=list)  # {time: "h:mm:ss" or "", quote}
-    sentiment: float | None = None  # -1..1; None = named without an opinion
-    sentiment_reason: str = ""
+    mentions: list[dict] = field(default_factory=list)  # {time: "h:mm:ss" or "", speaker or "", quote}
+    opinions: list[dict] = field(default_factory=list)  # {speaker or "", sentiment: -1..1, says}
+    sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
     relations: list[dict] = field(default_factory=list)  # {to: tmdb_id, kind: LINK_KINDS, why}
 
@@ -407,8 +572,8 @@ def resolve(items: list[dict], tmdb: Tmdb, progress=lambda msg: None) -> list[Mo
 
     def add_opinion(movie: Movie, it: dict):
         movie.mentions = it.get("mentions") or []
-        movie.sentiment = it.get("sentiment")
-        movie.sentiment_reason = it.get("sentiment_reason") or ""
+        movie.opinions = it.get("opinions") or []
+        movie.sentiment = overall(movie.opinions)
 
     for n, it in enumerate(items, 1):
         progress(f"Buscando en TMDB/IMDb… {n}/{len(items)}")
@@ -466,20 +631,25 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
 
 
 def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda msg: None,
+                 names: list[str] = (), cache: Path | None = None,
                  anthropic_key: str | None = None, tmdb_key: str | None = None,
                  warn=lambda msg: print(msg, file=sys.stderr)) -> list[Movie]:
     """audio (.mp3/.m4a/...) or transcript (.txt) -> files in `out`. Returns the movies.
+    `names`: everybody who speaks, if known. `cache`: where the slow audio steps are kept (default: `out`).
     Keys default to ANTHROPIC_API_KEY / TMDB_API_KEY from the environment."""
     out.mkdir(parents=True, exist_ok=True)
-    tpath = out / "transcript.txt"
+    names = clean_names(names)
     if source.suffix == ".txt":
         transcript = source.read_text(encoding="utf-8")
-    elif tpath.exists():
-        progress("Reusando transcripción anterior…")
-        transcript = tpath.read_text(encoding="utf-8")
     else:
-        transcript = transcribe(source, model, progress)
-        tpath.write_text(transcript, encoding="utf-8")
+        transcript = listen(source, model, len(names) if len(names) > 1 else 0, cache or out, progress, warn)
+        progress("Averiguando quién es cada voz…")
+        try:
+            transcript = name_voices(transcript, names, anthropic_key)
+        except Exception as e:  # "Voz 1" is still right, and can be renamed in the page
+            print(f"name_voices: {type(e).__name__}: {e}", file=sys.stderr)
+            warn("No se pudo averiguar el nombre de cada voz.")
+        (out / "transcript.txt").write_text(transcript, encoding="utf-8")
     items = extract_movies(transcript, progress, anthropic_key)
     movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress)
     progress("Buscando relaciones entre las películas…")
@@ -497,6 +667,7 @@ def main():
     ap.add_argument("audio", type=Path, help="audio file: .mp3, .m4a, .wav… (or a .txt transcript to skip transcription)")
     ap.add_argument("-o", "--out", type=Path, help="output dir (default: ./out/<file name>)")
     ap.add_argument("--model", default="medium", help="faster-whisper model: small, medium, large-v3 (default medium)")
+    ap.add_argument("--speakers", default="", help='everybody who speaks, e.g. "Fio, Calo" (default: find out)')
     args = ap.parse_args()
 
     for var in ("ANTHROPIC_API_KEY", "TMDB_API_KEY"):
@@ -504,7 +675,8 @@ def main():
             sys.exit(f"Missing env var {var}")
 
     out = args.out or Path("out") / args.audio.stem
-    run_pipeline(args.audio, out, args.model, lambda m: print(f"\r{m:60}", end="", file=sys.stderr))
+    run_pipeline(args.audio, out, args.model, lambda m: print(f"\r{m:60}", end="", file=sys.stderr),
+                 names=args.speakers.split(","))
     print(f"\nDone: {out}/movies.md, movies.csv, movies.json", file=sys.stderr)
 
 

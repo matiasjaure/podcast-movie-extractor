@@ -15,7 +15,7 @@ os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfi
 import app as web  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
-EXTRACT, RELATE = pm.extract_movies, pm.relate_movies  # the real ones, before tests stub them
+EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
 
 
 DETAILS = {
@@ -45,7 +45,11 @@ class FakeTmdb:
 
 class AppTest(unittest.TestCase):
     def setUp(self):
-        pm.transcribe = lambda audio, model, progress=None: "hablamos de Chihiro"
+        import faster_whisper.audio
+        faster_whisper.audio.decode_audio = lambda path: []
+        pm.transcribe = lambda audio, model, progress=None: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
+        pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
+        pm.name_voices = lambda transcript, names, api_key=None: transcript
         pm.extract_movies = lambda t, progress=None, api_key=None: [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
         pm.relate_movies = lambda movies, transcript, api_key=None: None
@@ -76,7 +80,7 @@ class AppTest(unittest.TestCase):
         f = pm.QuoteFinder("[0:00:05] Hola a todos\n[0:12:34] la verdad, Coco me hizo\n[0:12:40] llorar muchísimo ayer")
         self.assertEqual(f.find("Coco me hizo llorar muchisimo"), None)  # only 4 words in a row match
         self.assertEqual(f.find("La verdad Coco me hizo LLORAR un montón"),
-                         {"time": "0:12:34", "quote": "la verdad, Coco me hizo llorar muchísimo ayer"})
+                         {"time": "0:12:34", "speaker": "", "quote": "la verdad, Coco me hizo llorar muchísimo ayer"})
         self.assertIsNone(f.find("una frase que nadie dijo jamás en el programa"))
         self.assertEqual(pm.QuoteFinder("uno dos tres cuatro cinco").find("uno dos tres cuatro cinco")["time"], "")
         self.assertEqual(pm.timestamp(3725.9), "1:02:05")
@@ -103,11 +107,53 @@ class AppTest(unittest.TestCase):
         self.assertEqual((len(movies), len(warnings)), (1, 1))
 
     def test_same_movie_under_two_names_is_merged(self):
-        item = {"title_mentioned": "Chihiro", "context": "c", "sentiment": None, "mentions": [{"time": "", "quote": "a"}]}
-        other = item | {"title_mentioned": "El viaje", "sentiment": 0.8, "sentiment_reason": "r",
-                        "mentions": [{"time": "", "quote": "b"}]}
+        def op(who, score, says):
+            return {"speaker": who, "sentiment": score, "says": says}
+        item = {"title_mentioned": "Chihiro", "context": "c", "opinions": [op("Fio", 1, "a")],
+                "mentions": [{"time": "", "speaker": "Fio", "quote": "a"}]}
+        other = item | {"title_mentioned": "El viaje", "opinions": [op("Fio", 0.5, "b"), op("Calo", -0.25, "c")],
+                        "mentions": [{"time": "", "speaker": "Calo", "quote": "b"}]}
         (m,) = pm.resolve([item, other], FakeTmdb(""))
-        self.assertEqual((m.sentiment, m.sentiment_reason, len(m.mentions)), (0.8, "r", 2))
+        self.assertEqual(m.opinions, [op("Fio", 0.75, "a b"), op("Calo", -0.25, "c")])
+        self.assertEqual((m.sentiment, len(m.mentions)), (0.25, 2))
+        self.assertIsNone(pm.overall([]))
+
+    def test_words_are_given_to_voices(self):
+        words = [[[0, 1, "hola"], [1, 2, "Calo"], [2.1, 3, "hola"], [3, 4, "Fio"]], [[61, 62, "sigo"], [62, 63, "yo"]]]
+        turns = [[0, 2, 7], [2.2, 50, 3], [60, 70, 7]]
+        self.assertEqual(pm.label_words(words, turns),
+                         "[0:00:00] Voz 1: hola Calo\n[0:00:02] Voz 2: hola Fio\n[0:01:01] Voz 1: sigo yo")
+        self.assertEqual(pm.label_words(words[1:], []), "[0:01:01] sigo yo")
+
+    def test_voices_get_names(self):
+        t = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola, dijo Voz 1: chau\n[0:00:03] Voz 10: hola"
+        self.claude({"voices": [{"voice": 1, "name": "fio"}, {"voice": 2, "name": None}, {"voice": 99, "name": "X"}]})
+        self.assertEqual(NAME(t, ["Fio"]), t.replace("] Voz 1:", "] Fio:"))  # only the label, not the text
+        two = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola"
+        self.claude({"voices": [{"voice": 1, "name": "Fio"}, {"voice": 2, "name": None}]})
+        self.assertIn("] Calo: hola", NAME(two, ["Fio", "Calo"]))  # the one left over
+        self.assertEqual(pm.clean_names([" Fio ", "", "Ca:lo", "Fio"]), ["Fio", "Ca lo"])
+
+    def test_quotes_and_opinions_keep_their_speaker(self):
+        t = ("[0:00:01] Fio: a mí Coco me hizo llorar muchísimo la verdad ¿a vos?\n"
+             "[0:00:09] Calo: no, para nada\n[0:00:12] Fio: qué raro")
+        self.assertEqual(pm.speakers_in(t), {"Fio", "Calo"})
+        self.assertEqual(pm.speakers_in("Dijo: hola\nFio: a\nFio: b\nFio: c"), {"Fio"})  # plain .txt
+        q = pm.QuoteFinder(t, {"Fio", "Calo"}).find("Coco me hizo llorar muchísimo la verdad ¿a vos? no, para nada")
+        self.assertEqual((q["speaker"], q["quote"]), ("Fio", "Coco me hizo llorar muchísimo la verdad ¿a vos?"))
+        self.claude({"movies": [{"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c", "quotes": [],
+                                 "opinions": [{"speaker": "Fio", "sentiment": 0.9, "says": "s"},
+                                              {"speaker": "Inventado", "sentiment": -1, "says": "s"}]}]})
+        self.assertEqual([o["speaker"] for o in EXTRACT(t)[0]["opinions"]], ["Fio", ""])
+
+    def test_failed_voice_separation_keeps_the_transcript(self):
+        def boom(*a):
+            raise RuntimeError("x")
+        pm.diarize = boom
+        warnings, out = [], Path(tempfile.mkdtemp())
+        pm.run_pipeline(Path("ep.mp3"), out, warn=warnings.append)
+        self.assertEqual((out / "transcript.txt").read_text(), "[0:00:00] hablamos de Chihiro")
+        self.assertEqual(len(warnings), 1)
 
     def test_mp3_upload_end_to_end(self):
         self.assertEqual(self.client.get("/").status_code, 200)
@@ -161,11 +207,11 @@ class AppTest(unittest.TestCase):
     def test_extract_uses_haiku_and_reports_truncation(self):
         coco = {"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c",
                 "quotes": ["ayer hablamos de Coco y lloramos", "esto no se dijo nunca en el podcast"],
-                "sentiment": 3, "sentiment_reason": "r"}
+                "opinions": [{"speaker": None, "sentiment": 3, "says": "r"}]}
         calls = self.claude({"movies": [coco]})
         (m,) = EXTRACT("[0:00:01] ayer hablamos de Coco y lloramos")
-        self.assertEqual((m["title_original"], m["sentiment"]), ("Coco", 1))
-        self.assertEqual(m["mentions"], [{"time": "0:00:01", "quote": "ayer hablamos de Coco y lloramos"}])
+        self.assertEqual((m["title_original"], m["opinions"][0]["sentiment"]), ("Coco", 1))
+        self.assertEqual(m["mentions"], [{"time": "0:00:01", "speaker": "", "quote": "ayer hablamos de Coco y lloramos"}])
         self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
         self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
         self.claude({"movies": []}, stop="max_tokens")
@@ -219,7 +265,7 @@ class AppTest(unittest.TestCase):
 
     def test_retry_reuses_transcript(self):
         calls = []
-        pm.transcribe = lambda audio, model, progress=None: calls.append(1) or "hablamos de Chihiro"
+        pm.transcribe = lambda audio, model, progress=None: calls.append(1) or [[[0, 1, "Chihiro"]]]
         audio = b"same audio bytes for cache test"
         for _ in range(2):
             job_id = self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "ep.mp3")}).get_json()["id"]

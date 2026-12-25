@@ -12,13 +12,14 @@ fi
 PY=${PYTHON:-python3}
 command -v "$PY" >/dev/null || { echo "python3 not found - install Python 3.10+ first."; exit 1; }
 
-# .venv/.installed marks a finished install, so an interrupted one is retried instead of skipped.
-if [ ! -f .venv/.installed ]; then
-  echo "First run: installing dependencies into .venv (a few hundred MB, takes a few minutes)..."
+# .venv/.installed is a copy of the requirements of the last finished install, so an
+# interrupted install is retried and new dependencies are picked up after an update.
+if ! cmp -s requirements.txt .venv/.installed; then
+  echo "First run or new dependencies: installing dependencies into .venv (a few hundred MB, takes a few minutes)..."
   [ -d .venv ] || "$PY" -m venv .venv
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -r requirements.txt
-  touch .venv/.installed
+  cp requirements.txt .venv/.installed
   echo "Dependencies installed."
 fi
 
