@@ -22,6 +22,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 import podcast_import as pi
+from job_progress import STAGES, TEXT_ONLY, Progress
 import podcast_movies as pm
 
 HERE = Path(__file__).parent
@@ -101,16 +102,23 @@ def imported_audio(audio_url: str, folder: Path, progress) -> Path:
 def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], cache: Path, audio_url: str | None = None):
     job = jobs[job_id]
     out = ROOT / job_id
-    llm = keys["llm"]
+    llm, tracker = keys["llm"], job["progress"]
+
+    def progress(message, stage=None, done=None, **facts):
+        job.update(status=message)
+        tracker(message, stage, done, **facts)
+
     try:
         if run_lock.locked():
             job.update(status="En cola, esperando a que termine otro audio…")
         with run_lock:
+            tracker.start()
             if audio_url:
-                source.symlink_to(imported_audio(audio_url, cache, lambda m: job.update(status=m)).resolve())
-            movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m),
+                source.symlink_to(imported_audio(audio_url, cache, progress).resolve())
+            movies = pm.run_pipeline(source, out, model, progress,
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
                                      names=names, cache=cache, **keys)
+        tracker.finish()
         job.update(state="done", status="Listo", cost=llm.cost, llm=llm.info["name"], movies=[m.to_dict() for m in movies])
     except Exception as e:  # surface any failure in the UI
         job.update(state="error", status=friendly_error(e), cost=llm.cost, llm=llm.info["name"])
@@ -174,7 +182,11 @@ def start_job(name: str, source: Path, keys: dict, cache: Path, audio_url: str |
     job_id = source.parent.name
     model = request.form.get("model") if request.form.get("model") in MODELS else DEFAULT_MODEL
     names = request.form.get("speakers", "").split(",")
-    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": name}
+    stages = TEXT_ONLY if source.suffix == ".txt" else [s for s in STAGES if audio_url or s != "download"]
+    minutes = request.form.get("minutes", 0, type=float)  # as far as the page knows; 0 = unknown
+    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": name, "llm": keys["llm"].info["name"],
+                    "progress": Progress(stages, model, minutes * 60 if 0 < minutes < 6000 else 0),
+                    "spent": lambda: keys["llm"].cost}
     threading.Thread(target=worker, args=(job_id, source, model, keys, names, cache, audio_url), daemon=True).start()
     return jsonify(id=job_id)
 
@@ -220,7 +232,13 @@ def create_job():
 
 @app.get("/api/jobs/<job_id>")
 def job_status(job_id):
-    return jsonify(jobs.get(job_id) or {"state": "error", "status": "Trabajo no encontrado"})
+    job = jobs.get(job_id)
+    if not job:  # jobs live in memory: the server restarted
+        return jsonify(state="error", lost=True, status="El proceso se perdió porque el servidor se reinició. Vuelve a empezarlo.")
+    ids = list(jobs)
+    ahead = sum(jobs[i]["state"] == "running" for i in ids[:ids.index(job_id)])
+    return jsonify({k: v for k, v in job.items() if k not in ("progress", "spent")}
+                   | {"cost": job["spent"](), "progress": job["progress"].snapshot() | {"ahead": ahead}})
 
 
 @app.get("/files/<job_id>/<name>")

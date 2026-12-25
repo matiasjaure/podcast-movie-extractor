@@ -109,6 +109,20 @@ dt{color:var(--mute)} dd{margin:0}
 .pills{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:6px}
 .pills label{display:flex;gap:8px;align-items:center;margin:0;padding:9px 12px;border:1px solid var(--line);border-radius:8px;color:var(--fg);font-size:14px;cursor:pointer}
 .pills label:has(:checked){background:var(--card2);border-color:var(--acc)}
+.prog h2{margin:0;font-size:17px}
+.prog-h{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.prog-h b{font-size:22px;font-variant-numeric:tabular-nums}
+.bar{height:10px;border-radius:5px;background:var(--card2);overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;border-radius:5px;background:var(--acc);transition:width .8s}
+.bar.wait i{width:30%!important;animation:slide 1.6s ease-in-out infinite alternate}
+@keyframes slide{from{margin-left:0}to{margin-left:70%}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}.bar.wait i{animation:none}}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0 0}
+.facts dt{font-size:12px} .facts dd{font-weight:600;font-variant-numeric:tabular-nums}
+.stages{list-style:none;margin:14px 0 0;padding:0;font-size:14px}
+.stages li{display:grid;grid-template-columns:20px 1fr auto;gap:6px;padding:3px 0;color:var(--mute);font-variant-numeric:tabular-nums}
+.stages .active{color:var(--fg);font-weight:600} .stages .done span:first-child{color:var(--acc)}
+.heard{font-style:italic;color:var(--mute);font-size:13px;margin:12px 0 0;min-height:40px}
 .pills input{accent-color:var(--acc);margin:0}
 h2{font-size:18px;margin:4px 0 12px}
 @media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
@@ -156,6 +170,7 @@ h2{font-size:18px;margin:4px 0 12px}
     <input type="password" id="tk" name="tmdb_api_key" autocomplete="off" placeholder="eyJ… o 32 caracteres"></div>
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
   </form>
+  <section id="prog"></section>
   <section id="res"></section>
 </template>
 
@@ -560,6 +575,7 @@ async function showNew() {
   }));
   $("#f").onsubmit = submitJob;
   try { $("#sp").value = localStorage.getItem("speakers") || ""; } catch {}
+  drawJob();
   if (lastResult) renderResult();
 }
 
@@ -708,21 +724,120 @@ async function submitJob(ev) {
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   st.textContent = ep ? "Empezando…" : "Subiendo…";
-  let job;
-  try { job = await api("/api/jobs", {method: "POST", body: form}); }
-  catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
+  if (length?.minutes) form.set("minutes", length.minutes);
+  try {
+    const {id} = await upload("/api/jobs", form, pct => { if (!ep) st.textContent = pct < 100 ? `Subiendo… ${pct} %` : "Archivo subido. Empezando…"; });
+    st.textContent = "";
+    follow(id);
+    $("#prog")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+  } catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; }
+}
+
+// fetch() can't tell how much has been sent
+function upload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.upload.onprogress = ev => ev.lengthComputable && onProgress(Math.floor(ev.loaded / ev.total * 100));
+    xhr.onerror = () => reject(new Error("Se cortó la conexión al enviar el episodio. Inténtalo de nuevo."));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      xhr.status < 300 ? resolve(data) : reject(new Error(data.error || `Error ${xhr.status}`));
+    };
+    xhr.send(form);
+  });
+}
+
+// ---------- the running job. It is followed whatever page is open, and found again after a reload.
+let job = null; // {id, s: last answer, at: when it arrived, offline}
+const TITLE = document.title;
+const duration = s => {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+};
+const about = s => s < 60 ? "menos de 1 min" : s < 3600 ? `unos ${Math.ceil(s / 60)} min` : `unas ${duration(Math.ceil(s / 300) * 300)}`;
+
+function forget() { try { localStorage.removeItem("job"); } catch {} job = null; document.title = TITLE; }
+
+function follow(id) {
+  const mine = job = {id, s: null, at: Date.now()};
+  remember("job", id);
   const poll = async () => {
-    let s;
-    try { s = await api(`/api/jobs/${job.id}`); } catch (e) { s = {state: "running", status: "Reconectando…"}; }
-    if (!document.body.contains(st)) return; // user navigated away
-    st.textContent = s.status;
-    if (s.state === "running") return setTimeout(poll, 1500);
-    go.disabled = false;
-    if (s.state === "error") { st.className = "err"; if (s.cost) st.textContent += ` (${s.llm} ya gastó ${usd(s.cost)})`; return; }
-    lastResult = {name: s.name, movies: s.movies, jobId: job.id, warning: s.warning, cost: s.cost, llm: s.llm};
-    renderResult();
+    if (job !== mine) return;
+    try { mine.s = await api(`/api/jobs/${id}`); mine.at = Date.now(); mine.offline = false; }
+    catch { mine.offline = true; }
+    if (job !== mine) return;
+    if (!mine.s || mine.s.state === "running") { drawJob(); return setTimeout(poll, mine.offline ? 4000 : 1500); }
+    finishJob(mine);
   };
+  drawJob();
   poll();
+}
+
+function finishJob({id, s}) {
+  forget();
+  if (s.state === "done") {
+    lastResult = {name: s.name, movies: s.movies, jobId: id, warning: s.warning, cost: s.cost, llm: s.llm, seconds: s.progress?.elapsed};
+    if (document.hidden) {
+      document.title = "✔ Listo · " + TITLE;
+      document.addEventListener("visibilitychange", () => { document.title = TITLE; }, {once: true});
+    }
+  }
+  if (!$("#prog")) return; // on another page; the result shows up when coming back
+  drawJob();
+  if (s.state === "done") return renderResult();
+  $("#st").className = "err";
+  $("#st").textContent = s.status + (s.cost ? ` (${s.llm} ya gastó ${usd(s.cost)})` : "");
+}
+
+setInterval(() => { if (job?.s) drawJob(); }, 1000); // the clocks move between answers
+
+function drawJob() {
+  const box = $("#prog");
+  if (box) $("#go").disabled = !!job;
+  if (!job) { if (box) box.innerHTML = ""; return; }
+  const {s, at, offline} = job, p = s?.progress, since = (Date.now() - at) / 1000;
+  if (p?.eta != null) document.title = `${p.percent} % · ${TITLE}`;
+  if (!box) return;
+  if (!p) { box.innerHTML = `<div class="card mute">${offline ? "Sin conexión con el servidor. Reintentando…" : "Conectando con el proceso…"}</div>`; return; }
+  if (!$(".prog", box)) box.innerHTML = `<div class="card prog">
+      <div class="prog-h"><h2></h2><b></b></div>
+      <div class="bar" role="progressbar" aria-label="Progreso" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <p class="mute" id="jobst" role="status" style="margin:0"></p>
+      <dl class="facts"></dl><ul class="stages"></ul><p class="heard" hidden></p>
+      <p class="small mute" style="margin:12px 0 0">Puedes recargar la página o ir a «Mis listas»: el proceso sigue. No la cierres mucho rato, porque sin nadie mirando el servidor puede apagarse.</p>
+    </div>`;
+  const waiting = p.eta == null, f = p.facts, active = p.stages.find(x => x.state === "active");
+  const elapsed = p.elapsed + since, eta = waiting ? null : Math.max(0, p.eta - since);
+  $("h2", box).textContent = s.name;
+  $(".prog-h b", box).textContent = waiting ? "" : `${p.percent} %`;
+  const bar = $(".bar", box);
+  bar.classList.toggle("wait", waiting); $("i", bar).style.width = `${p.percent}%`;
+  if (waiting) bar.removeAttribute("aria-valuenow"); else bar.setAttribute("aria-valuenow", p.percent);
+  const text = offline ? "Sin conexión con el servidor. Reintentando…"
+    : waiting && p.ahead ? `En cola: ${p.ahead === 1 ? "hay 1 episodio" : `hay ${p.ahead} episodios`} antes que este` : s.status;
+  if ($("#jobst").textContent !== text) $("#jobst").textContent = text;
+  const speed = active?.id === "transcribe" && active.done > .02 && f.audio_seconds ? f.audio_seconds * active.done / active.seconds : 0;
+  const num = v => v.toLocaleString("es");
+  $(".facts", box).innerHTML = [
+    ["Transcurrido", duration(elapsed)],
+    ["Falta", waiting ? "" : about(eta)],
+    ["Terminaría a las", waiting ? "" : new Date(Date.now() + eta * 1000).toLocaleTimeString("es", {hour: "2-digit", minute: "2-digit"})],
+    ["Duración del audio", f.audio_seconds && duration(f.audio_seconds)],
+    ["Velocidad", speed && `${speed.toLocaleString("es", {maximumFractionDigits: 1})}× tiempo real`],
+    ["Palabras", f.words && num(f.words)], ["Voces", f.voices], ["Películas", f.movies],
+    ["Gasto en IA", s.cost ? usd(s.cost) : ""], ["Modelo", s.llm],
+  ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  $(".stages", box).innerHTML = p.stages.map(x => {
+    const secs = x.state === "active" ? x.seconds + since : x.seconds;
+    const pct = x.state === "active" && x.done ? `${Math.round(x.done * 100)} % · ` : "";
+    return `<li class="${esc(x.state)}"><span aria-hidden="true">${{done: "✓", active: "▸", skipped: "–"}[x.state] || "·"}</span><span>${esc(x.name)}</span><span>${pct}${secs == null ? "" : duration(secs)}</span></li>`;
+  }).join("");
+  const heard = $(".heard", box);
+  heard.hidden = active?.id !== "transcribe" || !f.heard;
+  heard.textContent = f.heard ? `«…${f.heard}»` : "";
 }
 
 async function renderResult() {
@@ -742,7 +857,7 @@ async function renderResult() {
         ${r.jobId ? `<a class="btn alt" href="/files/${esc(r.jobId)}/transcript.txt">Transcripción</a>` : ""}
         <span id="savest" class="mute"></span>
       </p>
-      ${r.cost ? `<p class="small mute">Costo de ${esc(r.llm)}: ${usd(r.cost)}</p>` : ""}
+      ${r.cost ? `<p class="small mute">Costo de ${esc(r.llm)}: ${usd(r.cost)}${r.seconds ? ` · Tardó ${duration(r.seconds)}` : ""}</p>` : ""}
       ${r.warning ? `<p class="small err">${esc(r.warning)}</p>` : ""}
     </div><div id="movies"></div>`;
   const show = () => mountMovies($("#movies"), r.movies, movies => { r.movies = movies; show(); });
@@ -841,6 +956,7 @@ function route() {
 }
 addEventListener("hashchange", route);
 route();
+if (remembered("job")) follow(remembered("job"));
 </script>
 </body>
 </html>
