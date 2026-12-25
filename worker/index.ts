@@ -2,13 +2,17 @@
  * Cloudflare Worker in front of the Python app.
  *
  * - static/index.html is bundled in (a Text module, see wrangler.jsonc "rules") and served at "/".
- * - /api/config and /api/lists* are answered here, from the Durable Object's
- *   SQLite storage, so saved lists persist and browsing them never wakes the container.
+ * - /api/config, /api/lists* and /api/analyses* are answered here, from the Durable Object's
+ *   SQLite storage, so they persist and browsing them never wakes the container.
+ * - /a/<id> is the same page with the analysis' title and poster in its <head>, for link previews.
  * - Everything else (/api/jobs, /files, /api/check-keys) goes to a single container
  *   instance per deployed version, running the Flask app (see ../Dockerfile). One
  *   instance on purpose: jobs live in that process's memory and run one at a time.
  *
- * The lists API mirrors the Flask implementation in ../app.py (used locally).
+ * A finished job is copied from the container to storage by collect(): when the browser asks
+ * for its status or, if nobody does (closed tab), by an alarm.
+ *
+ * The lists and analyses APIs mirror the Flask implementation in ../app.py (used locally).
  */
 import { DurableObject } from "cloudflare:workers";
 import PAGE from "../static/index.html";
@@ -65,6 +69,64 @@ function summary(row: ListRow) {
   };
 }
 
+type Analysis = {
+  id: string; podcast: string; episode: string; episode_date: string; analyzed_by: string; config: string; movies: string;
+  movie_count: number; transcript: string; warning: string; edit_hash: string; created_at: string;
+};
+const COLUMNS = ["id", "podcast", "episode", "episode_date", "analyzed_by", "config", "movies", "movie_count",
+  "transcript", "warning", "edit_hash", "created_at"] as const;
+const SUMMARY = "id, podcast, episode, episode_date, analyzed_by, config, movie_count, created_at";
+const MAX_TRANSCRIPT = 900_000;
+const NO_ANALYSIS = "Análisis no encontrado. Puede que lo hayan borrado.";
+const JOB_CHECK_MS = 60_000;
+const JOB_MAX_MS = 24 * 60 * 60 * 1000;
+
+const matched = (movies: Movie[]) => movies.filter((m) => m.matched !== false);
+
+/** The fields an edit may change. */
+function validateAnalysis(body: unknown): { fields?: Record<string, string | number>; error?: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "JSON inválido" };
+  const b = body as Record<string, unknown>;
+  const out: Record<string, string | number> = {};
+  for (const key of ["podcast", "episode", "analyzed_by"]) {
+    if (!(key in b)) continue;
+    const v = b[key];
+    if (typeof v !== "string" || v.length > MAX_NAME || (key === "episode" && !v.trim()))
+      return { error: `El episodio es obligatorio y cada dato puede tener hasta ${MAX_NAME} caracteres` };
+    out[key] = v.trim();
+  }
+  if ("movies" in b) {
+    const { fields, error } = validate({ movies: b.movies }, true);
+    if (error) return { error };
+    out.movies = fields!.movies;
+    out.movie_count = matched(b.movies as Movie[]).length;
+  }
+  if ("transcript" in b) {
+    if (typeof b.transcript !== "string" || b.transcript.length > MAX_TRANSCRIPT) return { error: "Transcripción no válida" };
+    out.transcript = b.transcript;
+  }
+  return Object.keys(out).length ? { fields: out } : { error: "No hay nada que cambiar" };
+}
+
+async function hashKey(key: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const PAGE_TITLE = "<title>Podcast → Películas</title>";
+const escapeHtml = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** What chat apps show when somebody pastes the link. */
+function shareTags(row: Pick<Analysis, "podcast" | "episode" | "movies">): string {
+  const movies = matched(JSON.parse(row.movies) as Movie[]);
+  const title = [row.episode, row.podcast].filter(Boolean).join(" · ");
+  const names = movies.slice(0, 5).map((m) => m.title).join(", ");
+  const poster = movies.find((m) => m.poster_url)?.poster_url;
+  const tags = [["og:type", "website"], ["og:title", title],
+    ["og:description", `${movies.length} películas: ${names}${movies.length > 5 ? "…" : ""}`], ...(poster ? [["og:image", poster]] : [])];
+  return `<title>${escapeHtml(title)}</title>` + tags.map(([k, v]) => `\n<meta property="${k}" content="${escapeHtml(v)}">`).join("");
+}
+
 const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export class App extends DurableObject<Env> {
@@ -75,6 +137,10 @@ export class App extends DurableObject<Env> {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS lists (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
       movies TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS analyses (
+      id TEXT PRIMARY KEY, podcast TEXT NOT NULL, episode TEXT NOT NULL, episode_date TEXT NOT NULL,
+      analyzed_by TEXT NOT NULL, config TEXT NOT NULL, movies TEXT NOT NULL, movie_count INTEGER NOT NULL,
+      transcript TEXT NOT NULL, warning TEXT NOT NULL, edit_hash TEXT NOT NULL, created_at TEXT NOT NULL)`);
   }
 
   private async lists(request: Request, id: string | undefined): Promise<Response> {
@@ -119,6 +185,81 @@ export class App extends DurableObject<Env> {
     return json({ error: "Método no permitido" }, 405);
   }
 
+  // ---- analyses, in the "main" object (called by the objects that run containers)
+  saveAnalysis(row: Analysis): void {
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO analyses (${COLUMNS.join(", ")}) VALUES (${COLUMNS.map(() => "?").join(", ")})`,
+      ...COLUMNS.map((c) => row[c]));
+  }
+
+  shareTags(id: string): string | null {
+    const row = this.ctx.storage.sql
+      .exec<Pick<Analysis, "podcast" | "episode" | "movies">>("SELECT podcast, episode, movies FROM analyses WHERE id = ?", id).toArray()[0];
+    return row ? shareTags(row) : null;
+  }
+
+  private async analyses(request: Request, id: string | undefined, transcript: boolean): Promise<Response> {
+    const sql = this.ctx.storage.sql;
+    const find = (columns: string) => sql.exec<Analysis>(`SELECT ${columns} FROM analyses WHERE id = ?`, id).toArray()[0];
+    const read = request.method === "GET";
+    if (!id) {
+      if (!read) return json({ error: "Método no permitido" }, 405);
+      const rows = sql.exec<Analysis>(`SELECT ${SUMMARY} FROM analyses ORDER BY created_at DESC`).toArray();
+      return json({ analyses: rows.map((r) => ({ ...r, config: JSON.parse(r.config) })) });
+    }
+    const row = find(!read ? "edit_hash" : transcript ? "transcript" : `${SUMMARY}, movies, warning`);
+    if (!row) return json({ error: NO_ANALYSIS }, 404);
+    if (read) return json(transcript ? row : { ...row, config: JSON.parse(row.config), movies: JSON.parse(row.movies) });
+    if (transcript || !["PUT", "DELETE"].includes(request.method)) return json({ error: "Método no permitido" }, 405);
+
+    if ((await hashKey(request.headers.get("X-Edit-Key") ?? "")) !== row.edit_hash)
+      return json({ error: "Solo se puede cambiar desde el navegador que hizo el análisis" }, 403);
+    if (request.method === "DELETE") {
+      sql.exec("DELETE FROM analyses WHERE id = ?", id);
+      return json({ ok: true });
+    }
+    const { fields, error } = validateAnalysis(await request.json().catch(() => null));
+    if (error) return json({ error }, 400);
+    const cols = Object.keys(fields!); // whitelisted by validateAnalysis()
+    sql.exec(`UPDATE analyses SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, ...Object.values(fields!), id);
+    return json({ ok: true });
+  }
+
+  // ---- jobs, in the object that runs the container. "job:<id>" marks one whose result isn't stored yet.
+  private ask(path: string): Promise<Response> {
+    return this.container.getTcpPort(PORT).fetch(`http://container${path}`);
+  }
+
+  /** Copies a finished job's result to the main object. Throws if it can't, so that it is tried again. */
+  private async collect(id: string): Promise<void> {
+    const res = await this.ask(`/internal/analyses/${id}`);
+    if (!res.ok) throw new Error(`analysis ${id}: ${res.status}`);
+    await this.env.APP.getByName("main").saveAnalysis((await res.json()) as Analysis);
+    await this.ctx.storage.delete(`job:${id}`);
+  }
+
+  private async watchJob(id: string): Promise<void> {
+    await this.ctx.storage.put(`job:${id}`, Date.now());
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + JOB_CHECK_MS);
+  }
+
+  async alarm(): Promise<void> {
+    const jobs = await this.ctx.storage.list<number>({ prefix: "job:" });
+    for (const [key, started] of jobs) {
+      const id = key.slice(4);
+      try {
+        // Jobs live in the container's memory: once it stops or the job is too old, there is nothing to wait for.
+        const state = this.container.running && Date.now() - started < JOB_MAX_MS
+          ? ((await (await this.ask(`/api/jobs/${id}`)).json()) as { state: string }).state : "error";
+        if (state === "done") await this.collect(id);
+        else if (state === "error") await this.ctx.storage.delete(key);
+      } catch (err) {
+        console.error("job check failed", id, err);
+      }
+    }
+    if ((await this.ctx.storage.list({ prefix: "job:", limit: 1 })).size) await this.ctx.storage.setAlarm(Date.now() + JOB_CHECK_MS);
+  }
+
   private get container(): Container {
     return this.ctx.container!;
   }
@@ -157,6 +298,8 @@ export class App extends DurableObject<Env> {
     const url = new URL(request.url);
     const m = url.pathname.match(/^\/api\/lists(?:\/([\w-]+))?\/?$/);
     if (m) return this.lists(request, m[1]);
+    const a = url.pathname.match(/^\/api\/analyses(?:\/([\w-]+)(\/transcript)?)?\/?$/);
+    if (a) return this.analyses(request, a[1], !!a[2]);
     if (url.pathname === "/api/config")
       return json({ keys_on_server: !!(this.env.ANTHROPIC_API_KEY && this.env.TMDB_API_KEY) });
 
@@ -166,21 +309,36 @@ export class App extends DurableObject<Env> {
       return new Response(`El servidor está arrancando, prueba de nuevo en un minuto. (${err})`, { status: 503 });
     }
     const forwarded = new Request(`http://container${url.pathname}${url.search}`, request);
-    return this.container.getTcpPort(PORT).fetch(forwarded);
+    const res = await this.container.getTcpPort(PORT).fetch(forwarded);
+    const job = url.pathname.match(/^\/api\/jobs(?:\/(\w+))?$/);
+    if (job && res.ok) {
+      const data = (await res.clone().json()) as { id?: string; state?: string };
+      if (request.method === "POST" && data.id) await this.watchJob(data.id);
+      // The page only learns that a job is done once its result is stored.
+      else if (job[1] && data.state === "done" && (await this.ctx.storage.get(`job:${job[1]}`))) await this.collect(job[1]);
+    }
+    return res;
   }
 }
 
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (request.method === "GET" && (pathname === "/" || pathname === "/index.html"))
-      return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
-    // Saved lists live in the "main" object's storage. The container runs in an object
+    const page = (html: string, status = 200) =>
+      new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+    if (request.method === "GET" && (pathname === "/" || pathname === "/index.html")) return page(PAGE);
+    const shared = pathname.match(/^\/a\/([\w-]+)\/?$/);
+    if (shared) {
+      const tags = await env.APP.getByName("main").shareTags(shared[1]);
+      return tags === null ? page(PAGE, 404) : page(PAGE.replace(PAGE_TITLE, () => tags));
+    }
+    if (pathname.startsWith("/internal/")) return json({ error: "No encontrado" }, 404); // between here and the container
+    // Saved lists and analyses live in the "main" object's storage. The container runs in an object
     // named after the deployed version: a running container keeps its old image until
     // it goes idle, so this makes each deploy take effect on the next request. The
     // previous version's instance gets no more traffic and sleeps after IDLE_MS.
-    const lists = pathname.startsWith("/api/lists") || pathname === "/api/config";
-    const name = lists ? "main" : `app-${env.CF_VERSION_METADATA.id}`;
+    const stored = /^\/api\/(lists|analyses|config)(\/|$)/.test(pathname);
+    const name = stored ? "main" : `app-${env.CF_VERSION_METADATA.id}`;
     return env.APP.getByName(name).fetch(request);
   },
 } satisfies ExportedHandler<Env>;
