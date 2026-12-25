@@ -1,4 +1,5 @@
 """Links → episodes, without touching the network."""
+import contextlib
 import http.server
 import io
 import json
@@ -113,7 +114,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html" if self.path == "/html" else "audio/mpeg")
         self.send_header("Content-Length", str(2**21 if self.path != "/short" else 2**21 + 5))
         self.end_headers()
-        self.wfile.write(b"x" * 2**21)
+        with contextlib.suppress(ConnectionError):  # the client hangs up on files it rejects
+            self.wfile.write(b"x" * 2**21)
 
     def log_message(self, *a):
         pass
