@@ -11,6 +11,11 @@ existing list, without duplicates), edited (remove movies) and exported as a CSV
 audio ──faster-whisper (es)──▶ transcript ──Claude──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
 ```
 
+Paste an episode link or upload the file. Links can be:
+- **Spotify episode**: only its title is read from Spotify (audio can't be downloaded from there). The audio comes from the
+  podcast's public RSS feed, found through Apple's podcast directory. Spotify exclusives won't be found: upload the file.
+- **Apple Podcasts** episode or show, an **RSS feed** (pick an episode from the list) or a **direct audio URL**.
+
 ## What you need
 | | Where | Cost |
 |---|---|---|
@@ -45,6 +50,7 @@ npx wrangler secret put TMDB_API_KEY
   request. A job that is running while you deploy is lost (the old instance just sleeps). Saved lists are unaffected.
 - API keys are checked before the upload starts (`POST /api/check-keys`), so a bad key fails in about a second.
 - Uploads go through the Worker, which caps request bodies at 100 MB (the app allows 95 MB). A 1 h mp3 at 128 kbps is ~57 MB.
+  Episodes imported from a link are downloaded by the container, so only `MAX_IMPORT_MB` (default 300) applies to them.
 - The Whisper model is baked into the image (`--build-arg WHISPER_MODEL=small` for a smaller, faster one).
 
 ### Any Docker host (Render, Railway, Fly.io, VPS)

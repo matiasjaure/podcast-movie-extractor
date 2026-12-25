@@ -53,6 +53,11 @@ dt{color:var(--mute)} dd{margin:0}
 .listcard b{display:block}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .toolbar input{flex:1;min-width:180px}
+.episodes{max-height:300px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px}
+.episodes label{display:flex;gap:10px;align-items:flex-start;margin:0;padding:9px 12px;color:var(--fg);font-size:14px;cursor:pointer}
+.episodes label+label{border-top:1px solid var(--line)}
+.episodes label:has(:checked){background:var(--card2)}
+.episodes input{margin-top:4px}
 h2{font-size:18px;margin:4px 0 12px}
 @media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
 </style>
@@ -67,8 +72,13 @@ h2{font-size:18px;margin:4px 0 12px}
 </main>
 
 <template id="tpl-new">
-  <p class="mute">Sube un podcast en español (.mp3, .m4a…) y obtén las películas que se mencionan, con toda su información.</p>
+  <p class="mute">Pega el enlace de un podcast en español o sube el audio (.mp3, .m4a…) y obtén las películas que se mencionan, con toda su información.</p>
   <form id="f" class="card">
+    <label for="link" style="margin-top:0">Enlace del episodio (Spotify, Apple Podcasts, RSS o audio)</label>
+    <div class="row"><input type="text" id="link" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/episode/…"><button type="button" class="alt" id="find">Buscar</button></div>
+    <p id="linkst" class="small mute" role="status" style="margin:8px 0 0"></p>
+    <div id="eps"></div>
+    <p class="mute small" style="text-align:center;margin:12px 0">o sube el archivo</p>
     <div class="drop" id="drop">Arrastra el audio aquí o haz clic<br><span class="mute" id="fname"></span>
       <input type="file" id="file" name="file" accept=".mp3,.m4a,.wav,.ogg,.flac,audio/*,.txt" hidden></div>
     <label for="model">Modelo de transcripción</label>
@@ -103,6 +113,7 @@ const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("es", {day: "numer
 const hm = min => min ? `${Math.floor(min / 60)} h ${min % 60} min` : "";
 
 let lastResult = null; // {name, movies, jobId}
+let chosen = null; // episode picked from a link: {title, podcast, date, minutes, audio_url}
 
 // ---------- movie rendering
 function movieCard(m, {removable = false, index = 0} = {}) {
@@ -186,7 +197,14 @@ async function showNew() {
   try { const cfg = await api("/api/config"); $("#keys").hidden = cfg.keys_on_server; $("#keys").open = !cfg.keys_on_server; } catch {}
   const file = $("#file"), drop = $("#drop");
   drop.onclick = () => file.click();
-  file.onchange = () => $("#fname").textContent = file.files[0]?.name || "";
+  file.onchange = () => {
+    $("#fname").textContent = file.files[0]?.name || "";
+    if (file.files.length) { $("#link").value = ""; clearEpisodes(); }
+  };
+  clearEpisodes();
+  $("#link").oninput = clearEpisodes;
+  $("#link").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); findEpisodes(); } };
+  $("#find").onclick = findEpisodes;
   ["dragover", "dragleave", "drop"].forEach(e => drop.addEventListener(e, ev => {
     ev.preventDefault(); drop.classList.toggle("over", e === "dragover");
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
@@ -195,10 +213,58 @@ async function showNew() {
   if (lastResult) renderResult();
 }
 
+// ---------- episode from a link
+let search = 0; // only the latest search may touch the page
+function clearEpisodes() {
+  search++; chosen = null;
+  $("#eps").innerHTML = ""; $("#linkst").textContent = ""; $("#find").disabled = false;
+}
+
+async function findEpisodes() {
+  const url = $("#link").value.trim(), box = $("#eps"), linkst = $("#linkst");
+  clearEpisodes();
+  const mine = search;
+  const say = (text, cls = "mute") => { linkst.className = `small ${cls}`; linkst.textContent = text; };
+  if (!url) return say("Pega un enlace primero", "err");
+  $("#file").value = ""; $("#fname").textContent = "";
+  $("#find").disabled = true; say("Buscando el episodio…");
+  let found;
+  try { found = await api("/api/episodes", {method: "POST", body: JSON.stringify({url})}); }
+  catch (e) { if (mine === search) { $("#find").disabled = false; say(e.message, "err"); } return; }
+  if (mine !== search) return;
+  $("#find").disabled = false;
+  const eps = found.episodes, single = found.exact && eps.length === 1;
+  say(single ? "Episodio encontrado. Comprueba que es este y pulsa Procesar."
+    : found.exact ? "Hay varios episodios con ese título. Elige el tuyo:" : "Elige el episodio:");
+  box.innerHTML = `${eps.length > 10 ? `<input type="text" id="epfilter" placeholder="Filtrar ${eps.length} episodios…" aria-label="Filtrar episodios" style="margin-top:10px">` : ""}<div class="episodes"></div>`;
+  const list = $(".episodes", box);
+  const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const draw = (q = "") => {
+    list.innerHTML = eps.map((e, i) => [e, i]).filter(([e]) => plain(e.title).includes(plain(q))).map(([e, i]) => `<label>
+      <input type="radio" name="ep" value="${i}" ${chosen === e ? "checked" : ""}>
+      <span>${esc(e.title)}<br><span class="small mute">${[e.podcast, e.date && fmtDate(e.date + "T12:00:00"), e.minutes && `${e.minutes} min`].filter(Boolean).map(esc).join(" · ")}</span></span>
+    </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
+  };
+  if (single) chosen = eps[0];
+  list.onchange = ev => { chosen = eps[Number(ev.target.value)]; };
+  if ($("#epfilter")) {
+    $("#epfilter").oninput = ev => draw(ev.target.value);
+    $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
+  }
+  draw();
+}
+
 async function submitJob(ev) {
   ev.preventDefault();
-  const st = $("#st"), go = $("#go");
-  if (!$("#file").files.length) { st.className = "err"; st.textContent = "Elige un archivo primero"; return; }
+  const st = $("#st"), go = $("#go"), ep = chosen;
+  if (!ep && !$("#file").files.length) {
+    st.className = "err";
+    st.textContent = $("#eps").children.length ? "Elige un episodio de la lista"
+      : $("#link").value.trim() ? "Pulsa Buscar para encontrar el episodio" : "Pega un enlace o elige un archivo primero";
+    return;
+  }
+  const form = new FormData($("#f"));
+  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_name", ep.title); }
   $("#res").innerHTML = ""; lastResult = null; go.disabled = true; st.className = "mute";
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
@@ -206,9 +272,9 @@ async function submitJob(ev) {
   for (const k of ["anthropic_api_key", "tmdb_api_key"]) keys.append(k, $("#f").elements[k].value);
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
-  st.textContent = "Subiendo…";
+  st.textContent = ep ? "Empezando…" : "Subiendo…";
   let job;
-  try { job = await api("/api/jobs", {method: "POST", body: new FormData($("#f"))}); }
+  try { job = await api("/api/jobs", {method: "POST", body: form}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   const poll = async () => {
     let s;

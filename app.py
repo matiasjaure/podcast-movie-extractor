@@ -21,6 +21,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
+import podcast_import as pi
 import podcast_movies as pm
 
 HERE = Path(__file__).parent
@@ -32,6 +33,7 @@ DEFAULT_MODEL = os.environ.get("WHISPER_MODEL", "medium")
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", 300)) * 1024 * 1024
+MAX_IMPORT_MB = int(os.environ.get("MAX_IMPORT_MB", 300))  # episodes the server downloads itself
 jobs: dict[str, dict] = {}
 run_lock = threading.Lock()  # one pipeline at a time: Whisper is CPU/RAM heavy
 
@@ -42,6 +44,8 @@ TRANSCRIPTS = ROOT / "transcripts"  # cache: retrying the same audio skips Whisp
 def friendly_error(e: Exception) -> str:
     import anthropic
 
+    if isinstance(e, pi.PodcastError):
+        return str(e)
     if isinstance(e, anthropic.AuthenticationError):
         return ("Anthropic rechazó la clave (401). Usa una API key de console.anthropic.com → API Keys "
                 "(empieza por «sk-ant-api»), sin espacios.")
@@ -61,10 +65,12 @@ def friendly_error(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
 
 
-def worker(job_id: str, source: Path, model: str, keys: dict, cached: Path):
+def worker(job_id: str, source: Path, model: str, keys: dict, cached: Path, audio_url: str | None = None):
     job = jobs[job_id]
     out = ROOT / job_id
     try:
+        if audio_url and not cached.exists():
+            pi.download(audio_url, source, MAX_IMPORT_MB, lambda m: job.update(status=m))
         if run_lock.locked():
             job.update(status="En cola, esperando a que termine otro audio…")
         with run_lock:
@@ -75,6 +81,8 @@ def worker(job_id: str, source: Path, model: str, keys: dict, cached: Path):
     except Exception as e:  # surface any failure in the UI
         job.update(state="error", status=friendly_error(e))
     finally:
+        if audio_url:
+            source.unlink(missing_ok=True)  # can be downloaded again; don't fill the disk
         if (out / "transcript.txt").exists() and not cached.exists():
             TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
             shutil.copy(out / "transcript.txt", cached)
@@ -115,8 +123,55 @@ def check_keys_route():
     return (jsonify(error=err), 400) if err else jsonify(ok=True)
 
 
+@app.post("/api/episodes")
+def find_episodes():
+    body = request.get_json(silent=True)
+    link = body.get("url") if isinstance(body, dict) else None
+    if not isinstance(link, str) or not link.strip():
+        return jsonify(error="Pega un enlace primero"), 400
+    try:
+        return jsonify(pi.find_episodes(link))
+    except pi.PodcastError as e:
+        return jsonify(error=str(e)), 400
+
+
+def start_job(name: str, source: Path, model: str, keys: dict, digest: str, audio_url: str | None = None):
+    job_id = source.parent.name
+    cached = TRANSCRIPTS / f"{digest[:32]}-{model}.txt"
+    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": name}
+    threading.Thread(target=worker, args=(job_id, source, model, keys, cached, audio_url), daemon=True).start()
+    return jsonify(id=job_id)
+
+
+def new_job_dir() -> Path:
+    dest = ROOT / uuid.uuid4().hex
+    dest.mkdir(parents=True)
+    return dest
+
+
+def form_model() -> str:
+    return request.form.get("model") if request.form.get("model") in MODELS else DEFAULT_MODEL
+
+
+def create_import_job(audio_url: str):
+    try:
+        pi.check_scheme(audio_url)
+    except pi.PodcastError as e:
+        return jsonify(error=str(e)), 400
+    keys, err = form_keys()
+    if err:
+        return jsonify(error=err), 400
+    name = request.form.get("episode_name", "").strip()[:MAX_NAME] or "Episodio"
+    # Keyed by URL, not content: hosts insert different ads in each download.
+    digest = hashlib.sha256(audio_url.encode()).hexdigest()
+    source = new_job_dir() / f"{secure_filename(name)[:80] or 'episodio'}.mp3"  # decoder ignores the extension
+    return start_job(name, source, form_model(), keys, digest, audio_url)
+
+
 @app.post("/api/jobs")
 def create_job():
+    if audio_url := request.form.get("episode_url", "").strip():
+        return create_import_job(audio_url)
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify(error="Falta el archivo"), 400
@@ -126,17 +181,10 @@ def create_job():
     keys, err = form_keys()
     if err:
         return jsonify(error=err), 400
-    model = request.form.get("model") if request.form.get("model") in MODELS else DEFAULT_MODEL
-    job_id = uuid.uuid4().hex
-    dest = ROOT / job_id
-    dest.mkdir(parents=True)
-    source = dest / name
+    source = new_job_dir() / name
     f.save(source)
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:32]
-    cached = TRANSCRIPTS / f"{digest}-{model}.txt"
-    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": Path(name).stem}
-    threading.Thread(target=worker, args=(job_id, source, model, keys, cached), daemon=True).start()
-    return jsonify(id=job_id)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    return start_job(Path(name).stem, source, form_model(), keys, digest)
 
 
 @app.get("/api/jobs/<job_id>")
