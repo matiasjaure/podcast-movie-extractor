@@ -59,12 +59,16 @@ def friendly_error(e: Exception) -> str:
         return "La clave de Anthropic no tiene permiso para usar este modelo (403)."
     if isinstance(e, anthropic.APIStatusError):
         return f"Error de Anthropic ({e.status_code}): {e.message}"
-    if isinstance(e, pm.GeminiError):
+    if isinstance(e, pm.ApiError):
+        provider = pm.PROVIDERS[e.provider]
+        name = provider["name"]
         if e.status in (401, 403) or (e.status == 400 and "API key" in str(e)):
-            return f"Gemini rechazó la clave ({e.status}). Usa una API key de aistudio.google.com → Get API key. {e}"
+            return f"{name} rechazó la clave ({e.status}). Consíguela en {provider['key_url']}. {e}"
+        if e.status == 402:
+            return f"{name}: se acabó el saldo de tu cuenta (402)."
         if e.status == 429:
-            return f"Gemini: se alcanzó el límite de uso o se acabó el saldo (429). {e}"
-        return f"Error de Gemini ({e.status}): {e}"
+            return f"{name}: se alcanzó el límite de uso o se acabó el saldo (429). {e}"
+        return f"Error de {name} ({e.status}): {e}"
     if isinstance(e, urllib.error.HTTPError) and "themoviedb" in (e.url or ""):
         if e.code == 401:
             return ("TMDB rechazó la clave (401). Usa la «API Key» o el «API Read Access Token» "
@@ -112,14 +116,15 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
         job.update(state="error", status=friendly_error(e), cost=llm.cost, llm=llm.info["name"])
 
 
-def check_keys(anthropic_key: str | None, gemini_key: str | None, tmdb_key: str | None) -> str | None:
+def check_keys(provider: str, llm_key: str | None, tmdb_key: str | None) -> str | None:
     """Catch keys pasted into the wrong field before spending a transcription on them."""
-    if anthropic_key and not anthropic_key.startswith("sk-ant-"):
-        hint = " Parece un token de TMDB: ¿están las claves cambiadas?" if anthropic_key.startswith("eyJ") else ""
+    if provider == "anthropic" and llm_key and not llm_key.startswith("sk-ant-"):
+        hint = " Parece un token de TMDB: ¿están las claves cambiadas?" if llm_key.startswith("eyJ") else ""
         return "La clave de Anthropic debe empezar por «sk-ant-»." + hint
-    for field, key in (("TMDB", tmdb_key), ("Gemini", gemini_key)):
-        if key and key.startswith("sk-ant-"):
-            return f"En el campo de {field} hay una clave de Anthropic: ¿están las claves cambiadas?"
+    if provider != "anthropic" and llm_key and llm_key.startswith("sk-ant-"):
+        return f"Esa clave es de Anthropic, pero elegiste {pm.PROVIDERS[provider]['name']}."
+    if tmdb_key and tmdb_key.startswith("sk-"):
+        return "En el campo de TMDB hay una clave de IA: ¿están las claves cambiadas?"
     return None
 
 
@@ -127,19 +132,17 @@ def form_keys() -> tuple[dict, str | None]:
     """The chosen LLM and the TMDB key, plus a validation error. Keys typed in the form are for
     this request only (never written to os.environ). They are checked against both APIs so a bad
     one fails in seconds instead of after a long transcription."""
-    typed = {k: request.form.get(k, "").strip() or None for k in ("anthropic_api_key", "gemini_api_key", "tmdb_api_key")}
+    llm_key, tmdb_key = (request.form.get(k, "").strip() or None for k in ("llm_api_key", "tmdb_api_key"))
     model = request.form.get("llm") or pm.EXTRACT_MODEL
     if model not in pm.LLMS and model != pm.EXTRACT_MODEL:
-        return {}, "Ese modelo de lenguaje no está disponible"
-    google = pm.provider_of(model) == "google"
-    llm = pm.Llm(model, typed["gemini_api_key" if google else "anthropic_api_key"])
-    keys = {"llm": llm, "tmdb_key": typed["tmdb_api_key"] or os.environ.get("TMDB_API_KEY")}
-    for env, value in ((pm.KEY_VARS[llm.provider], llm.key), ("TMDB_API_KEY", keys["tmdb_key"])):
-        if not value:
-            return keys, f"Falta {env} (en el servidor o en el formulario)"
-    # Only the keys this job uses: the form may still hold the other provider's.
-    if err := check_keys(None if google else typed["anthropic_api_key"], typed["gemini_api_key"] if google else None,
-                         typed["tmdb_api_key"]):
+        return {}, "Ese modelo de IA no está disponible"
+    llm = pm.Llm(model, llm_key)
+    keys = {"llm": llm, "tmdb_key": tmdb_key or os.environ.get("TMDB_API_KEY")}
+    if not llm.key:
+        return keys, f"Falta la clave de {pm.PROVIDERS[llm.provider]['name']}"
+    if not keys["tmdb_key"]:
+        return keys, "Falta la clave de TMDB"
+    if err := check_keys(llm.provider, llm_key, tmdb_key):
         return keys, err
     try:
         llm.check()
@@ -240,13 +243,14 @@ def healthz():
 
 @app.get("/api/config")
 def config():
-    """Models to choose from, and which keys the server already has, so the form only asks for the missing ones."""
-    llms = list(pm.LLMS.values())
+    """Platforms and models to choose from, and which keys the server already has, so the form only asks for
+    the missing ones."""
+    providers = [p | {"models": [*p["models"]]} for p in pm.PROVIDERS.values()]
     if pm.EXTRACT_MODEL not in pm.LLMS:
-        llms.append({"id": pm.EXTRACT_MODEL, "name": pm.EXTRACT_MODEL, "provider": pm.provider_of(pm.EXTRACT_MODEL),
-                     "prices": []})
-    return jsonify(llms=llms, default_llm=pm.EXTRACT_MODEL,
-                   keys_on_server={k: bool(os.environ.get(v)) for k, v in (pm.KEY_VARS | {"tmdb": "TMDB_API_KEY"}).items()})
+        own = next(p for p in providers if p["id"] == pm.provider_of(pm.EXTRACT_MODEL))
+        own["models"].append({"id": pm.EXTRACT_MODEL, "name": pm.EXTRACT_MODEL, "prices": []})
+    env = {p["id"]: p["key_env"] for p in providers} | {"tmdb": "TMDB_API_KEY"}
+    return jsonify(providers=providers, keys_on_server={k: bool(os.environ.get(v)) for k, v in env.items()})
 
 
 # ----------------------------------------------------------------- saved lists

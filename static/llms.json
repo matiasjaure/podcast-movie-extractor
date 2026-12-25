@@ -1,12 +1,30 @@
 [
-  {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "provider": "anthropic", "note": "el más barato", "tokens_per_char": 0.42,
-   "prices": [{"in": 0.1, "out": 0.5, "over": {"tokens": 100000, "in": 0.5, "out": 2.5}}]},
-  {"id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "provider": "anthropic", "note": "más preciso", "tokens_per_char": 0.42,
-   "prices": [{"in": 2, "out": 10}]},
-  {"id": "claude-opus-5-6", "name": "Claude Opus 5.6", "provider": "anthropic", "note": "el más capaz de Claude", "tokens_per_char": 0.42,
-   "prices": [{"in": 4, "out": 20}]},
-  {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "provider": "google", "note": "económico", "tokens_per_char": 0.32,
-   "prices": [{"in": 0.3, "out": 2.5}]},
-  {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "provider": "google", "note": "más preciso", "tokens_per_char": 0.32,
-   "prices": [{"in": 0.75, "out": 3.75}, {"from": "2027-01-01", "in": 1.5, "out": 7.5}]}
+  {"id": "anthropic", "name": "Anthropic (Claude)", "key_env": "ANTHROPIC_API_KEY", "key_url": "https://console.anthropic.com/settings/keys", "models": [
+    {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "note": "económico", "tokens_per_char": 0.42,
+     "prices": [{"in": 0.1, "out": 0.5, "over": {"tokens": 100000, "in": 0.5, "out": 2.5}}]},
+    {"id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "note": "más preciso", "tokens_per_char": 0.42,
+     "prices": [{"in": 2, "out": 10}]},
+    {"id": "claude-opus-5-6", "name": "Claude Opus 5.6", "note": "el más capaz", "tokens_per_char": 0.42,
+     "prices": [{"in": 4, "out": 20}]}
+  ]},
+  {"id": "google", "name": "Google (Gemini)", "key_env": "GEMINI_API_KEY", "key_url": "https://aistudio.google.com/api-keys", "models": [
+    {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "note": "económico", "tokens_per_char": 0.32,
+     "prices": [{"in": 0.3, "out": 2.5}]},
+    {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "note": "más preciso", "tokens_per_char": 0.32,
+     "prices": [{"in": 0.75, "out": 3.75}, {"from": "2027-01-01", "in": 1.5, "out": 7.5}]}
+  ]},
+  {"id": "openai", "name": "OpenAI (GPT)", "key_env": "OPENAI_API_KEY", "key_url": "https://platform.openai.com/api-keys", "models": [
+    {"id": "gpt-6-luna", "name": "GPT-6 Luna", "note": "económico", "tokens_per_char": 0.32,
+     "prices": [{"in": 0.1, "out": 0.5, "over": {"tokens": 272000, "in": 0.2, "out": 0.75}}]},
+    {"id": "gpt-6.2-sol", "name": "GPT-6.2 Sol", "note": "más preciso", "tokens_per_char": 0.32,
+     "prices": [{"in": 2, "out": 10, "over": {"tokens": 272000, "in": 4, "out": 15}}]},
+    {"id": "gpt-6.3-astra", "name": "GPT-6.3 Astra", "note": "el más capaz", "tokens_per_char": 0.32,
+     "prices": [{"in": 8, "out": 40, "over": {"tokens": 272000, "in": 16, "out": 60}}]}
+  ]},
+  {"id": "deepseek", "name": "DeepSeek", "key_env": "DEEPSEEK_API_KEY", "key_url": "https://platform.deepseek.com/api_keys", "models": [
+    {"id": "deepseek-flash", "name": "DeepSeek Flash", "note": "económico", "tokens_per_char": 0.35,
+     "prices": [{"in": 0.3, "out": 1.2, "half_off_peak": true}]},
+    {"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro", "note": "más preciso", "tokens_per_char": 0.35,
+     "prices": [{"in": 1.32, "out": 3.96, "half_off_peak": true}]}
+  ]}
 ]

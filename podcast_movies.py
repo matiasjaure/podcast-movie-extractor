@@ -3,14 +3,14 @@
 
 Pipeline:
   1. Transcribe with faster-whisper (local, language forced to Spanish), tell the voices
-     apart with sherpa-onnx (local too) and let the LLM (Claude or Gemini) work out each voice's name.
+     apart with sherpa-onnx (local too) and let the LLM (Claude, Gemini, GPT or DeepSeek) work out each voice's name.
   2. Ask it to extract every film mentioned (Spanish or English titles).
   3. Resolve each one on TMDB (gives the IMDb id) and write:
        movies.md   nicely formatted list with IMDb + Letterboxd links
        movies.csv  Letterboxd import file (letterboxd.com/list/new -> Import)
        movies.json raw data, including titles that could not be matched
 
-Env vars: ANTHROPIC_API_KEY or GEMINI_API_KEY (depending on the model), TMDB_API_KEY (v3 key or v4 read token).
+Env vars: ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY (depending on the model), TMDB_API_KEY (v3 key or v4 read token).
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
@@ -46,15 +46,18 @@ def _load_dotenv() -> None:
 _load_dotenv()
 EXTRACT_MODEL = os.environ.get("EXTRACT_MODEL", "claude-haiku-5-5")
 CHUNK_CHARS = 30_000  # the cost estimate in static/index.html assumes this too
-KEY_VARS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+# The platforms and models offered in the form, with their prices in USD per million tokens.
+PROVIDERS = {p["id"]: p for p in json.loads(Path(__file__).with_name("static").joinpath("llms.json").read_text(encoding="utf-8"))}
+LLMS = {m["id"]: m | {"provider": p["id"]} for p in PROVIDERS.values() for m in p["models"]}
 
 
 def provider_of(model: str) -> str:
-    return "google" if model.startswith("gemini-") else "anthropic"
+    """Also for models that aren't in the catalogue (EXTRACT_MODEL can be any)."""
+    if model in LLMS:
+        return LLMS[model]["provider"]
+    prefixes = {"gemini": "google", "gpt": "openai", "deepseek": "deepseek"}
+    return next((p for prefix, p in prefixes.items() if model.startswith(prefix)), "anthropic")
 
-
-# The models offered in the form, with their prices in USD per million tokens.
-LLMS = {m["id"]: m for m in json.loads(Path(__file__).with_name("static").joinpath("llms.json").read_text(encoding="utf-8"))}
 
 EXTRACT_PROMPT = """Este es un fragmento de la transcripción automática de un podcast en español.
 Extrae TODAS las películas que se mencionan (no series, a menos que se hable de una miniserie
@@ -139,21 +142,25 @@ RELATE_SCHEMA = _schema(
 
 
 # ----------------------------------------------------------------- language models
-class GeminiError(RuntimeError):
-    def __init__(self, status: int, message: str):
+class ApiError(RuntimeError):
+    def __init__(self, provider: str, status: int, message: str):
         super().__init__(message)
-        self.status = status
+        self.provider, self.status = provider, status
 
 
-def _gemini(path: str, key: str, body: dict | None = None, tries: int = 3) -> dict:
-    """One Gemini REST call; busy answers (429/5xx) are retried."""
-    req = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{path}", method="POST" if body else "GET",
-        data=json.dumps(body).encode() if body else None,
-        headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+BASES = {"google": "https://generativelanguage.googleapis.com/v1beta", "openai": "https://api.openai.com/v1",
+         "deepseek": "https://api.deepseek.com"}
+
+
+def _call(provider: str, path: str, key: str, body: dict | None = None, tries: int = 3) -> dict:
+    """One REST call; busy answers (429/5xx) are retried. Anthropic goes through its own SDK."""
+    auth = {"x-goog-api-key": key} if provider == "google" else {"Authorization": f"Bearer {key}"}
+    req = urllib.request.Request(f"{BASES[provider]}/{path}", method="POST" if body else "GET",
+                                 data=json.dumps(body).encode() if body else None,
+                                 headers=auth | {"Content-Type": "application/json"})
     for left in reversed(range(tries)):
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             if left and (e.code == 429 or e.code >= 500):
@@ -163,18 +170,38 @@ def _gemini(path: str, key: str, body: dict | None = None, tries: int = 3) -> di
                 message = json.load(e)["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = e.reason
-            raise GeminiError(e.code, message) from None
+            raise ApiError(provider, e.code, message) from None
 
 
-def _gemini_schema(node):
-    """Gemini documents nullable fields as "type": [t, "null"], not as anyOf."""
+def _type_lists(node):
+    """Gemini and OpenAI document nullable fields as "type": [t, "null"], not as anyOf."""
     if isinstance(node, list):
-        return [_gemini_schema(n) for n in node]
+        return [_type_lists(n) for n in node]
     if not isinstance(node, dict):
         return node
     if "anyOf" in node:
         return {"type": [t["type"] for t in node["anyOf"]]}
-    return {k: _gemini_schema(v) for k, v in node.items()}
+    return {k: _type_lists(v) for k, v in node.items()}
+
+
+def _follows(value, schema: dict) -> bool:
+    """Whether `value` has the shape of one of our schemas (only the keywords they use)."""
+    if "anyOf" in schema:
+        return any(_follows(value, s) for s in schema["anyOf"])
+    kind = schema["type"]
+    if kind == "object":
+        return isinstance(value, dict) and all(k in value and _follows(value[k], s) for k, s in schema["properties"].items())
+    if kind == "array":
+        return isinstance(value, list) and all(_follows(v, schema["items"]) for v in value)
+    if kind == "null":
+        return value is None
+    python = {"string": str, "integer": int, "number": (int, float)}[kind]
+    return isinstance(value, python) and not isinstance(value, bool) and value in schema.get("enum", [value])
+
+
+def off_peak(now: datetime) -> bool:
+    """DeepSeek charges half outside these UTC hours (Chinese holidays are off-peak too, but we ignore them)."""
+    return now.weekday() >= 5 or not (1 <= now.hour < 4 or 6 <= now.hour < 10)
 
 
 class Llm:
@@ -184,36 +211,55 @@ class Llm:
         self.model = model or EXTRACT_MODEL
         self.info = LLMS.get(self.model) or {"name": self.model, "provider": provider_of(self.model), "prices": []}
         self.provider = self.info["provider"]
-        self.key = key or os.environ.get(KEY_VARS[self.provider])
+        self.key_env = PROVIDERS[self.provider]["key_env"]
+        self.key = key or os.environ.get(self.key_env)
         self.cost: float | None = 0.0 if self.info["prices"] else None  # USD; None = price unknown
 
     def _spend(self, tokens_in: int, tokens_out: int) -> None:
         if self.cost is None:
             return
-        today = date.today().isoformat()
-        price = [p for p in self.info["prices"] if p.get("from", "") <= today][-1]
+        now = datetime.now(timezone.utc)
+        price = [p for p in self.info["prices"] if p.get("from", "") <= now.date().isoformat()][-1]
+        half = price.get("half_off_peak") and off_peak(now)
         if "over" in price and tokens_in > price["over"]["tokens"]:
             price = price["over"]
-        self.cost += (tokens_in * price["in"] + tokens_out * price["out"]) / 1e6
+        self.cost += (tokens_in * price["in"] + tokens_out * price["out"]) / 1e6 / (2 if half else 1)
 
     def check(self) -> None:
         """Free request that fails fast if the key is wrong or can't use the model."""
-        if self.provider == "google":
-            _gemini(self.model, self.key, tries=1)
-        else:
+        if self.provider == "anthropic":
             import anthropic
             anthropic.Anthropic(api_key=self.key, max_retries=0, timeout=15).models.retrieve(self.model)
+        elif self.provider == "deepseek":
+            if not _call("deepseek", "user/balance", self.key, tries=1).get("is_available", True):
+                raise ApiError("deepseek", 402, "Insufficient Balance")
+        else:
+            _call(self.provider, f"models/{self.model}", self.key, tries=1)
 
     def ask_json(self, prompt: str, schema: dict, what: str) -> dict:
-        """One call whose answer is guaranteed to follow `schema`."""
-        text, stop = (self._ask_gemini if self.provider == "google" else self._ask_claude)(prompt, schema)
+        """Asks for an answer that follows `schema`. Only DeepSeek doesn't guarantee it, so it gets a second try."""
+        ask = {"anthropic": self._ask_claude, "google": self._ask_gemini, "openai": self._ask_openai,
+               "deepseek": self._ask_deepseek}[self.provider]
+        for last in (False, True) if self.provider == "deepseek" else (True,):
+            text, stop = ask(prompt, schema)
+            self._check_stop(stop, what)
+            try:
+                data = json.loads(text)
+            except ValueError:
+                data = None
+            if _follows(data, schema):
+                return data
+            if last:
+                raise RuntimeError(f"El modelo no respondió en el formato pedido ({what})")
+
+    @staticmethod
+    def _check_stop(stop: str, what: str) -> None:
         if stop == "max_tokens":
             raise RuntimeError(f"La respuesta del modelo se cortó ({what})")
         if stop == "refusal":
             raise RuntimeError(f"El modelo rechazó la petición ({what})")
         if stop != "end_turn":
             raise RuntimeError(f"El modelo no dio una respuesta válida: {stop} ({what})")
-        return json.loads(text)
 
     def _ask_claude(self, prompt: str, schema: dict) -> tuple[str, str]:
         import anthropic
@@ -228,10 +274,10 @@ class Llm:
         return "".join(b.text for b in msg.content if b.type == "text"), msg.stop_reason
 
     def _ask_gemini(self, prompt: str, schema: dict) -> tuple[str, str]:
-        r = _gemini(f"{self.model}:generateContent", self.key, {
+        r = _call("google", f"models/{self.model}:generateContent", self.key, {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"maxOutputTokens": 32000, "responseMimeType": "application/json",
-                                 "responseJsonSchema": _gemini_schema(schema)}})
+                                 "responseJsonSchema": _type_lists(schema)}})
         used = r.get("usageMetadata", {})  # thoughts are billed as output
         self._spend(used.get("promptTokenCount", 0),
                     used.get("candidatesTokenCount", 0) + used.get("thoughtsTokenCount", 0))
@@ -243,6 +289,32 @@ class Llm:
                 "BLOCKLIST": "refusal"}.get(reason, reason)
         parts = answer.get("content", {}).get("parts", [])
         return "".join(p.get("text", "") for p in parts if not p.get("thought")), stop
+
+    def _ask_openai(self, prompt: str, schema: dict) -> tuple[str, str]:
+        r = _call("openai", "responses", self.key, {
+            "model": self.model, "input": prompt, "max_output_tokens": 32000, "store": False,
+            "text": {"format": {"type": "json_schema", "name": "respuesta", "strict": True, "schema": _type_lists(schema)}}})
+        used = r.get("usage") or {}  # output_tokens includes the reasoning
+        self._spend(used.get("input_tokens", 0), used.get("output_tokens", 0))
+        parts = [c for item in r.get("output", []) if item.get("type") == "message" for c in item.get("content", [])]
+        if any(c.get("type") == "refusal" for c in parts):
+            return "", "refusal"
+        stop = "end_turn" if r.get("status") == "completed" else (r.get("incomplete_details") or {}).get("reason") or str(r.get("status"))
+        stop = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}.get(stop, stop)
+        return "".join(c.get("text", "") for c in parts if c.get("type") == "output_text"), stop
+
+    def _ask_deepseek(self, prompt: str, schema: dict) -> tuple[str, str]:
+        # It has no JSON Schema mode, only "some valid JSON": the schema goes in the prompt.
+        r = _call("deepseek", "chat/completions", self.key, {
+            "model": self.model, "max_tokens": 32000, "thinking": {"type": "disabled"},
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "user", "content": f"{prompt}\n\nResponde solo con un objeto JSON que cumpla este JSON Schema, "
+                                                     f"con todos sus campos:\n{json.dumps(schema)}"}]})
+        used = r.get("usage") or {}
+        self._spend(used.get("prompt_tokens", 0), used.get("completion_tokens", 0))
+        answer = r["choices"][0]
+        stop = {"stop": "end_turn", "length": "max_tokens", "content_filter": "refusal"}.get(answer["finish_reason"], answer["finish_reason"])
+        return answer["message"].get("content") or "", stop
 
 
 # ----------------------------------------------------------------- transcription
@@ -765,7 +837,7 @@ def main():
     args = ap.parse_args()
 
     llm = Llm(args.llm)
-    for var in (KEY_VARS[llm.provider], "TMDB_API_KEY"):
+    for var in (llm.key_env, "TMDB_API_KEY"):
         if not os.environ.get(var):
             sys.exit(f"Missing env var {var}")
 

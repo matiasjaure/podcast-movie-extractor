@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 from pathlib import Path
 
@@ -223,7 +224,7 @@ class AppTest(unittest.TestCase):
     def test_rejects_swapped_keys(self):
         for ak, tk in (("eyJhbGciOi.tmdb", "x"), ("sk-ant-api03-x", "sk-ant-api03-abc")):
             r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "ep.mp3"),
-                                                    "anthropic_api_key": ak, "tmdb_api_key": tk})
+                                                    "llm_api_key": ak, "tmdb_api_key": tk})
             self.assertEqual(r.status_code, 400)
             self.assertIn("cambiadas", r.get_json()["error"])
 
@@ -242,7 +243,7 @@ class AppTest(unittest.TestCase):
         transcribed = []
         pm.transcribe = lambda *a, **k: transcribed.append(1) or ""
         pm.Llm.check = bad_anthropic
-        r = self.client.post("/api/check-keys", data={"anthropic_api_key": "sk-ant-api03-bad"})
+        r = self.client.post("/api/check-keys", data={"llm_api_key": "sk-ant-api03-bad"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("Anthropic rechazó", r.get_json()["error"])
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "ep.mp3")})
@@ -279,53 +280,93 @@ class AppTest(unittest.TestCase):
 
     def test_config(self):
         cfg = self.client.get("/api/config").get_json()
-        self.assertEqual(cfg["keys_on_server"], {"anthropic": True, "google": False, "tmdb": True})
-        self.assertIn(cfg["default_llm"], [m["id"] for m in cfg["llms"]])
-        with mock.patch.dict(os.environ):
-            del os.environ["ANTHROPIC_API_KEY"]
-            self.assertFalse(self.client.get("/api/config").get_json()["keys_on_server"]["anthropic"])
-            r = self.client.post("/api/check-keys", data={"anthropic_api_key": "sk-ant-api03-x"})
-            self.assertEqual(r.get_json(), {"ok": True})  # TMDB comes from the server
+        self.assertEqual(cfg["keys_on_server"],
+                         {"anthropic": True, "google": False, "openai": False, "deepseek": False, "tmdb": True})
+        self.assertEqual([p["id"] for p in cfg["providers"]], ["anthropic", "google", "openai", "deepseek"])
+        self.assertIn(pm.EXTRACT_MODEL, [m["id"] for m in cfg["providers"][0]["models"]])
 
-    def test_gemini_needs_only_its_own_key(self):
+    def test_each_platform_needs_only_its_own_key(self):
         def check(**data):
             return self.client.post("/api/check-keys", data=data).get_json()
-        gemini = "gemini-3.5-flash-lite"
-        self.assertIn("GEMINI_API_KEY", check(llm=gemini)["error"])
-        self.assertIn("cambiadas", check(llm=gemini, gemini_api_key="sk-ant-api03-x")["error"])
         with mock.patch.dict(os.environ):
             del os.environ["ANTHROPIC_API_KEY"]
-            self.assertEqual(check(llm=gemini, gemini_api_key="k", anthropic_api_key="junk"), {"ok": True})
-        self.assertIn("no está disponible", check(llm="gpt-x")["error"])
+            for provider in pm.PROVIDERS.values():
+                model = provider["models"][0]["id"]
+                self.assertIn(provider["name"], check(llm=model)["error"])
+                self.assertEqual(check(llm=model, llm_api_key="sk-ant-api03-x" if provider["id"] == "anthropic" else "k"), {"ok": True})
+        self.assertIn("es de Anthropic", check(llm="gpt-6-luna", llm_api_key="sk-ant-api03-x")["error"])
+        self.assertIn("no está disponible", check(llm="llama-x")["error"])
 
-    def test_gemini_answers_and_cost(self):
-        sent = []
+    def ask(self, model, *answers, schema=pm.EXTRACT_SCHEMA):
+        """Runs ask_json against canned HTTP answers; returns (result, llm, requests sent)."""
+        sent, queue, llm = [], list(answers), pm.Llm(model, "k")
+        with mock.patch.object(pm, "_call", lambda *a, **k: sent.append(a) or queue.pop(0)), \
+                mock.patch.object(pm, "off_peak", lambda now: False):
+            return llm.ask_json("p", schema, "x"), llm, sent
 
+    def test_gemini(self):
         def answer(reason="STOP"):
             return {"candidates": [{"finishReason": reason, "content": {"parts": [
                 {"text": "pensando", "thought": True}, {"text": '{"movies": '}, {"text": "[]}"}]}}],
                 "usageMetadata": {"promptTokenCount": 1_000_000, "candidatesTokenCount": 100_000, "thoughtsTokenCount": 100_000}}
-        with mock.patch.object(pm, "_gemini", lambda path, key, body: sent.append((path, key, body)) or answer()):
-            llm = pm.Llm("gemini-3.5-flash-lite", "k")
-            self.assertEqual(llm.ask_json("p", pm.EXTRACT_SCHEMA, "x"), {"movies": []})
-        self.assertEqual(sent[0][:2], ("gemini-3.5-flash-lite:generateContent", "k"))
-        self.assertNotIn("anyOf", json.dumps(sent[0][2]))
+        data, llm, sent = self.ask("gemini-3.5-flash-lite", answer())
+        self.assertEqual((data, sent[0][1]), ({"movies": []}, "models/gemini-3.5-flash-lite:generateContent"))
+        self.assertNotIn("anyOf", json.dumps(sent[0][3]))
         self.assertAlmostEqual(llm.cost, 0.3 + 0.2 * 2.5)  # thoughts are billed as output
         for reason, error in (("MAX_TOKENS", "se cortó"), ("SAFETY", "rechazó"), ("OTHER", "OTHER")):
-            with mock.patch.object(pm, "_gemini", lambda *a, r=reason: answer(r)), self.assertRaisesRegex(RuntimeError, error):
-                pm.Llm("gemini-3.5-flash-lite", "k").ask_json("p", pm.EXTRACT_SCHEMA, "x")
+            with self.assertRaisesRegex(RuntimeError, error):
+                self.ask("gemini-3.5-flash-lite", answer(reason))
 
-    def test_prices_change_with_date_and_length(self):
-        def cost(model, tokens, day):
+    def test_openai(self):
+        def answer(content, status="completed", **extra):
+            return {"status": status, "output": [{"type": "reasoning"}, {"type": "message", "content": [content]}],
+                    "usage": {"input_tokens": 100_000, "output_tokens": 10_000}} | extra
+        text = {"type": "output_text", "text": '{"movies": []}'}
+        data, llm, sent = self.ask("gpt-6-luna", answer(text))
+        self.assertEqual((data, sent[0][1], sent[0][3]["text"]["format"]["strict"]), ({"movies": []}, "responses", True))
+        self.assertAlmostEqual(llm.cost, 0.01 + 0.005)
+        with self.assertRaisesRegex(RuntimeError, "rechazó"):
+            self.ask("gpt-6-luna", answer({"type": "refusal", "refusal": "no"}))
+        with self.assertRaisesRegex(RuntimeError, "se cortó"):
+            self.ask("gpt-6-luna", answer(text, "incomplete", incomplete_details={"reason": "max_output_tokens"}))
+
+    def test_deepseek_gets_a_second_try(self):
+        def answer(content, reason="stop"):
+            return {"choices": [{"finish_reason": reason, "message": {"content": content}}],
+                    "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0}}
+        data, llm, sent = self.ask("deepseek-flash", answer("   "), answer('{"movies": []}'))
+        self.assertEqual((data, len(sent)), ({"movies": []}, 2))
+        self.assertAlmostEqual(llm.cost, 0.6)  # both tries are paid
+        self.assertIn("title_original", sent[0][3]["messages"][0]["content"])  # the schema is in the prompt
+        with self.assertRaisesRegex(RuntimeError, "formato"):
+            self.ask("deepseek-flash", answer('{"movies": [{}]}'), answer('{"x": 1}'))
+        with self.assertRaisesRegex(RuntimeError, "se cortó"):
+            self.ask("deepseek-flash", answer("{", "length"))
+
+    def test_schema_check(self):
+        movie = {"title_original": None, "title_mentioned": "Coco", "year": 2017, "context": "c", "quotes": ["q"],
+                 "opinions": [{"speaker": "Fio", "sentiment": 1, "says": "s"}]}
+        self.assertTrue(pm._follows({"movies": [movie]}, pm.EXTRACT_SCHEMA))
+        for bad in ({"year": "2017"}, {"quotes": "q"}, {"title_mentioned": None}, {"opinions": [{"speaker": "Fio"}]}):
+            self.assertFalse(pm._follows({"movies": [movie | bad]}, pm.EXTRACT_SCHEMA), bad)
+        link = {"a": 1, "b": 2, "kind": "saga", "why": "w"}
+        self.assertTrue(pm._follows({"themes": [], "links": [link]}, pm.RELATE_SCHEMA))
+        self.assertFalse(pm._follows({"themes": [], "links": [link | {"kind": "otro"}]}, pm.RELATE_SCHEMA))
+
+    def test_prices_change_with_date_length_and_hour(self):
+        def cost(model, tokens, *when):
             llm = pm.Llm(model, "k")
-            with mock.patch.object(pm, "date") as d:
-                d.today().isoformat.return_value = day
+            with mock.patch.object(pm, "datetime") as d:
+                d.now.return_value = datetime(*when, tzinfo=timezone.utc)
                 llm._spend(tokens, 0)
             return round(llm.cost, 6)
-        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, "2026-12-31"), 0.75)
-        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, "2027-01-01"), 1.5)
-        self.assertEqual(cost("claude-haiku-5-5", 100_000, "2027-01-01"), 0.01)
-        self.assertEqual(cost("claude-haiku-5-5", 200_000, "2027-01-01"), 0.1)
+        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, 2026, 12, 31), 0.75)
+        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, 2027, 1, 1), 1.5)
+        self.assertEqual(cost("claude-haiku-5-5", 100_000, 2027, 1, 1), 0.01)
+        self.assertEqual(cost("claude-haiku-5-5", 200_000, 2027, 1, 1), 0.1)
+        self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 7), 0.3)  # Friday, peak
+        self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 4), 0.15)
+        self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 26, 7), 0.15)  # Saturday
 
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})

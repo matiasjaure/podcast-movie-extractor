@@ -14,7 +14,7 @@ Results can be **saved as named lists** ("Mis listas"), reopened later, renamed,
 existing list, without duplicates), edited (remove movies) and exported as a CSV you can import into Letterboxd.
 
 ```
-audio ──faster-whisper (es) + sherpa-onnx (voices)──▶ transcript ──Claude or Gemini──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
+audio ──faster-whisper (es) + sherpa-onnx (voices)──▶ transcript ──LLM──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
 ```
 
 Paste an episode link or upload the file. Links can be:
@@ -25,15 +25,16 @@ Paste an episode link or upload the file. Links can be:
 ## What you need
 | | Where | Cost |
 |---|---|---|
-| `ANTHROPIC_API_KEY` **or** `GEMINI_API_KEY` | console.anthropic.com / aistudio.google.com | see the estimate in the form |
+| One of `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` | console.anthropic.com, aistudio.google.com, platform.openai.com, platform.deepseek.com | see the estimate in the form |
 | `TMDB_API_KEY` (v3 key or v4 read token) | themoviedb.org → Settings → API | free |
 
 Transcription runs inside the app (faster-whisper), no transcription API needed.
 
 ### Choosing the LLM
-The form offers several Claude and Gemini models, each with an estimated cost for the chosen episode (from its length), and
+Pick a platform in the form (Anthropic, Google, OpenAI or DeepSeek); it then asks for that platform's key and offers its models, each with an estimated cost for the chosen episode (from its length), and
 shows the cost worked out from the tokens really used when it finishes. The models and their prices are in `static/llms.json`:
-**providers change prices, so update that file when they do** (`from` schedules a change, `over` is the price of long prompts).
+**providers change prices, so update that file when they do** (`from` schedules a change, `over` is the price of long prompts,
+`half_off_peak` halves it outside DeepSeek's peak hours).
 The estimate is a rule of thumb (`estimate()` in `static/index.html`); expect half to double.
 
 ## Run locally
@@ -55,11 +56,11 @@ npx wrangler login            # or export CLOUDFLARE_API_TOKEN=…
 npm run deploy                # needs Docker running: builds the image, pushes it, deploys the Worker
 npx wrangler secret put TMDB_API_KEY         # recommended: the form stops asking for it
 npx wrangler secret put ANTHROPIC_API_KEY    # optional, see the warning below
-npx wrangler secret put GEMINI_API_KEY       # optional, same warning
+# same for GEMINI_API_KEY, OPENAI_API_KEY and DEEPSEEK_API_KEY
 ```
 - The form only asks for the keys that are not set on the server. Secrets are kept across deploys.
 - TMDB is free, with no daily cap (about 40 requests/s; the app sends them one at a time), so sharing that key is
-  low risk. Setting the Anthropic or Gemini key lets anyone with the URL spend your credits.
+  low risk. Setting any LLM key lets anyone with the URL spend your credits.
 - The container sleeps after 30 min without requests. The first visit after that takes ~20 s to wake it up.
 - Each deploy gets a fresh container instance (named after the Worker version), so changes are live on the next
   request. A job that is running while you deploy is lost (the old instance just sleeps). Saved lists are unaffected.
@@ -69,7 +70,7 @@ npx wrangler secret put GEMINI_API_KEY       # optional, same warning
 - The Whisper model is baked into the image (`--build-arg WHISPER_MODEL=small` for a smaller, faster one).
 
 ### Any Docker host (Render, Railway, Fly.io, VPS)
-Deploy the repo as a **Docker** service and set `ANTHROPIC_API_KEY` and/or `GEMINI_API_KEY`, and `TMDB_API_KEY`, as environment variables.
+Deploy the repo as a **Docker** service and set `TMDB_API_KEY` and the keys of the LLMs you use as environment variables.
 The app listens on `$PORT`; health check: `/healthz`.
 
 - **RAM**: Whisper `small` ≈ 1 GB, `medium` ≈ 2–3 GB, `large-v3` ≈ 4–5 GB.
@@ -78,7 +79,7 @@ The app listens on `$PORT`; health check: `/healthz`.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
 
-> ⚠️ The site has no login. If it is public and `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` is set on the server, anyone with the URL can spend your
+> ⚠️ The site has no login. If it is public and an LLM key is set on the server, anyone with the URL can spend your
 > credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
 
 ## Saved lists
