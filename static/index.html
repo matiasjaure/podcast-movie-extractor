@@ -318,6 +318,7 @@ function mentionHtml(m) {
   const missing = m.mentioned_as && m.mentions && !main ? `<p class="small mute">No se encontró en la transcripción el momento en que se la nombra.</p>` : "";
   return `<section class="mention"><h4>En el podcast${m.mentioned_as ? `, como «${esc(m.mentioned_as)}»` : ""}</h4>
     ${main ? `<p class="brief">${timeHtml(main)}${main.speaker ? `<b>${esc(main.speaker)}:</b> ` : ""}«…${quoteText(main)}…»</p>` : `<p class="brief">${esc(m.context)}</p>`}
+    ${main?.said === "" ? `<p class="small mute">El título no se escucha en esta frase; mira la conversación para ver de cuál hablan.</p>` : ""}
     ${chips ? `<div class="chips">${chips}</div>` : ""}
     <details><summary>Qué dijeron</summary>${m.context && main ? `<p>${esc(m.context)}</p>` : ""}${sentimentHtml(m)}${all.map(quoteHtml).join("")}${missing}</details></section>`;
 }
