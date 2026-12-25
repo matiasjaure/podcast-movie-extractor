@@ -35,6 +35,11 @@ Paste an episode link or upload the file. Links can be:
 
 Transcription runs inside the app (faster-whisper), no transcription API needed.
 
+### Progress
+While a job runs the page shows a progress bar, elapsed and remaining time, each stage and what has been found so far
+(`job_progress.py`). The remaining time starts as a guess from the audio's length and then follows the measured pace.
+The job survives a page reload or a closed tab, and its result is saved on its own. A server restart loses it.
+
 ### Choosing the LLM
 Pick a platform in the form (Anthropic, Google, OpenAI or DeepSeek); it then asks for that platform's key and offers its models, each with an estimated cost for the chosen episode (from its length), and
 shows the cost worked out from the tokens really used when it finishes. The models and their prices are in `static/llms.json`:

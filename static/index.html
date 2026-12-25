@@ -127,6 +127,20 @@ body:has(.sky.full){overflow:hidden}
 .pills{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:6px}
 .pills label{display:flex;gap:8px;align-items:center;margin:0;padding:9px 12px;border:1px solid var(--line);border-radius:8px;color:var(--fg);font-size:14px;cursor:pointer}
 .pills label:has(:checked){background:var(--card2);border-color:var(--acc)}
+.prog h2{margin:0;font-size:17px}
+.prog-h{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.prog-h b{font-size:22px;font-variant-numeric:tabular-nums}
+.bar{height:10px;border-radius:5px;background:var(--card2);overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;border-radius:5px;background:var(--acc);transition:width .8s}
+.bar.wait i{width:30%!important;animation:slide 1.6s ease-in-out infinite alternate}
+@keyframes slide{from{margin-left:0}to{margin-left:70%}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}.bar.wait i{animation:none}}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0 0}
+.facts dt{font-size:12px} .facts dd{font-weight:600;font-variant-numeric:tabular-nums}
+.stages{list-style:none;margin:14px 0 0;padding:0;font-size:14px}
+.stages li{display:grid;grid-template-columns:20px 1fr auto;gap:6px;padding:3px 0;color:var(--mute);font-variant-numeric:tabular-nums}
+.stages .active{color:var(--fg);font-weight:600} .stages .done span:first-child{color:var(--acc)}
+.heard{font-style:italic;color:var(--mute);font-size:13px;margin:12px 0 0;min-height:40px}
 .pills input{accent-color:var(--acc);margin:0}
 h2{font-size:18px;margin:4px 0 12px}
 .form2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
@@ -161,6 +175,7 @@ h2{font-size:18px;margin:4px 0 12px}
   <h1>🎬 Podcast → Películas</h1>
   <nav><a href="/#/" id="nav-new">Analizar</a><a href="/#/board" id="nav-board">Episodios</a><a href="/#/lists" id="nav-lists">Mis listas</a></nav>
 </header>
+<p id="note" class="card" role="status" hidden></p>
 <div id="view"></div>
 </main>
 
@@ -204,6 +219,7 @@ h2{font-size:18px;margin:4px 0 12px}
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
     <p class="small mute" style="margin-bottom:0">Al terminar, el resultado queda guardado en <a href="/#/board">Episodios</a>, con la transcripción, y lo puede ver cualquiera que entre a esta web.</p>
   </form>
+  <section id="prog"></section>
 </template>
 
 <script>
@@ -807,6 +823,7 @@ async function showNew() {
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
   }));
   $("#f").onsubmit = submitJob;
+  drawJob();
   $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
   try {
     const names = [...new Set((await api("/api/analyses")).analyses.map(a => a.podcast).filter(Boolean))];
@@ -960,26 +977,132 @@ async function submitJob(ev) {
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   st.textContent = ep ? "Empezando…" : "Subiendo…";
-  let job;
-  try { job = await api("/api/jobs", {method: "POST", body: form}); }
-  catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
-  stored("editKeys", JSON.stringify({...editKeys(), [job.id]: job.edit_key}));
+  if (length?.minutes) form.set("minutes", length.minutes);
+  try {
+    const {id, edit_key} = await upload("/api/jobs", form, pct => { if (!ep) st.textContent = pct < 100 ? `Subiendo… ${pct} %` : "Archivo subido. Empezando…"; });
+    st.textContent = "";
+    stored("editKeys", JSON.stringify({...editKeys(), [id]: edit_key}));
+    follow(id);
+    $("#prog")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+  } catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; }
+}
+
+// fetch() can't tell how much has been sent
+function upload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.upload.onprogress = ev => ev.lengthComputable && onProgress(Math.floor(ev.loaded / ev.total * 100));
+    xhr.onerror = () => reject(new Error("Se cortó la conexión al enviar el episodio. Inténtalo de nuevo."));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      xhr.status < 300 ? resolve(data) : reject(new Error(data.error || `Error ${xhr.status}`));
+    };
+    xhr.send(form);
+  });
+}
+
+// ---------- the running job. It is followed whatever page is open, and found again after a reload.
+let job = null; // {id, s: last answer, at: when it arrived, offline}
+const TITLE = document.title;
+const duration = s => {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+};
+const about = s => s < 60 ? "menos de 1 min" : s < 3600 ? `unos ${Math.ceil(s / 60)} min` : `unas ${duration(Math.ceil(s / 300) * 300)}`;
+
+function forget() { try { localStorage.removeItem("job"); } catch {} job = null; document.title = TITLE; }
+
+function follow(id) {
+  const mine = job = {id, s: null, at: Date.now()};
+  remember("job", id);
   const poll = async () => {
-    let s;
-    try { s = await api(`/api/jobs/${job.id}`); } catch (e) { s = {state: "running", status: "Reconectando…"}; }
-    if (!document.body.contains(st)) return; // user navigated away
-    st.textContent = s.status;
-    if (s.state === "running") return setTimeout(poll, 1500);
-    go.disabled = false;
-    if (s.state === "error") { st.className = "err"; if (s.cost) st.textContent += ` (${s.llm} ya gastó ${usd(s.cost)})`; return; }
-    moviesTab = "cards"; location.href = `/a/${job.id}`;
+    if (job !== mine) return;
+    try { mine.s = await api(`/api/jobs/${id}`); mine.at = Date.now(); mine.offline = false; }
+    catch { mine.offline = true; }
+    if (job !== mine) return;
+    if (!mine.s || mine.s.state === "running") { drawJob(); return setTimeout(poll, mine.offline ? 4000 : 1500); }
+    finishJob(mine);
   };
+  drawJob();
   poll();
+}
+
+async function finishJob({id, s}) {
+  let done = s.state === "done";
+  // A deploy starts a new server that doesn't know the job, but the old one may have finished and saved it.
+  if (s.lost) try { await api(`/api/analyses/${id}`); done = true; } catch {}
+  forget();
+  if (done && document.hidden) {
+    document.title = "✔ Listo · " + TITLE;
+    document.addEventListener("visibilitychange", () => { document.title = TITLE; }, {once: true});
+  }
+  if ($("#prog")) {
+    if (done) { location.href = `/a/${id}`; return; } // already saved: its own page
+    drawJob();
+    $("#st").className = "err";
+    $("#st").textContent = s.status + (s.cost ? ` (${s.llm} ya gastó ${usd(s.cost)})` : "");
+  } else { // reading something else: tell, don't interrupt
+    const note = $("#note");
+    note.hidden = false;
+    note.innerHTML = done ? `<b>Terminó el análisis${s.name ? ` de «${esc(s.name)}»` : ""}.</b> <a href="/a/${esc(id)}">Ver el resultado</a>`
+      : `<span class="err">El análisis no terminó: ${esc(s.status)}</span>`;
+  }
+}
+
+setInterval(() => { if (job?.s) drawJob(); }, 1000); // the clocks move between answers
+
+function drawJob() {
+  const box = $("#prog");
+  if (box) $("#go").disabled = !!job;
+  if (!job) { if (box) box.innerHTML = ""; return; }
+  const {s, at, offline} = job, p = s?.progress, since = (Date.now() - at) / 1000;
+  if (p?.eta != null) document.title = `${p.percent} % · ${TITLE}`;
+  if (!box) return;
+  if (!p) { box.innerHTML = `<div class="card mute">${offline ? "Sin conexión con el servidor. Reintentando…" : "Conectando con el proceso…"}</div>`; return; }
+  if (!$(".prog", box)) box.innerHTML = `<div class="card prog">
+      <div class="prog-h"><h2></h2><b></b></div>
+      <div class="bar" role="progressbar" aria-label="Progreso" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <p class="mute" id="jobst" role="status" style="margin:0"></p>
+      <dl class="facts"></dl><ul class="stages"></ul><p class="heard" hidden></p>
+      <p class="small mute" style="margin:12px 0 0">Puedes recargar o cerrar la página: el proceso sigue y, al terminar, queda guardado en <a href="/#/board">Episodios</a>.</p>
+    </div>`;
+  const waiting = p.eta == null, f = p.facts, active = p.stages.find(x => x.state === "active");
+  const elapsed = p.elapsed + since, eta = waiting ? null : Math.max(0, p.eta - since);
+  $("h2", box).textContent = s.name;
+  $(".prog-h b", box).textContent = waiting ? "" : `${p.percent} %`;
+  const bar = $(".bar", box);
+  bar.classList.toggle("wait", waiting); $("i", bar).style.width = `${p.percent}%`;
+  if (waiting) bar.removeAttribute("aria-valuenow"); else bar.setAttribute("aria-valuenow", p.percent);
+  const text = offline ? "Sin conexión con el servidor. Reintentando…"
+    : waiting && p.ahead ? `En cola: ${p.ahead === 1 ? "hay 1 episodio" : `hay ${p.ahead} episodios`} antes que este` : s.status;
+  if ($("#jobst").textContent !== text) $("#jobst").textContent = text;
+  const speed = active?.id === "transcribe" && active.done > .02 && f.audio_seconds ? f.audio_seconds * active.done / active.seconds : 0;
+  const num = v => v.toLocaleString("es");
+  $(".facts", box).innerHTML = [
+    ["Transcurrido", duration(elapsed)],
+    ["Falta", waiting ? "" : about(eta)],
+    ["Terminaría a las", waiting ? "" : new Date(Date.now() + eta * 1000).toLocaleTimeString("es", {hour: "2-digit", minute: "2-digit"})],
+    ["Duración del audio", f.audio_seconds && duration(f.audio_seconds)],
+    ["Velocidad", speed && `${speed.toLocaleString("es", {maximumFractionDigits: 1})}× tiempo real`],
+    ["Palabras", f.words && num(f.words)], ["Voces", f.voices], ["Películas", f.movies],
+    ["Gasto en IA", s.cost ? usd(s.cost) : ""], ["Modelo", s.llm],
+  ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  $(".stages", box).innerHTML = p.stages.map(x => {
+    const secs = x.state === "active" ? x.seconds + since : x.seconds;
+    const pct = x.state === "active" && x.done ? `${Math.round(x.done * 100)} % · ` : "";
+    return `<li class="${esc(x.state)}"><span aria-hidden="true">${{done: "✓", active: "▸", skipped: "–"}[x.state] || "·"}</span><span>${esc(x.name)}</span><span>${pct}${secs == null ? "" : duration(secs)}</span></li>`;
+  }).join("");
+  const heard = $(".heard", box);
+  heard.hidden = active?.id !== "transcribe" || !f.heard;
+  heard.textContent = f.heard ? `«…${f.heard}»` : "";
 }
 
 // ---------- analyses: one page each (/a/<id>), a board and a comparison
 const SOURCES = {link: "Desde un enlace", file: "Archivo de audio", text: "Transcripción ya hecha"};
-const duration = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
+const roughly = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
 const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Transcripción", c => c.whisper_model ? `Whisper ${c.whisper_model}` : SOURCES.text],
   ["Análisis", c => c.llm],
@@ -987,8 +1110,8 @@ const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Versión de las instrucciones", c => c.version],
   ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
   ["Origen", c => SOURCES[c.source]],
-  ["Duración", c => duration((c.minutes || 0) * 60)],
-  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (duration(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
+  ["Duración", c => roughly((c.minutes || 0) * 60)],
+  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (roughly(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
 ];
 const byWhom = a => a.analyzed_by || "Anónimo";
 const fmtDay = d => d ? fmtDate(d + "T12:00:00") : "";
@@ -1231,6 +1354,7 @@ function route() {
 }
 addEventListener("hashchange", route);
 route();
+if (remembered("job")) follow(remembered("job"));
 </script>
 </body>
 </html>

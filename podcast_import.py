@@ -121,10 +121,10 @@ def read_limited(res, limit: int) -> bytes:
     return data
 
 
-def download(url: str, dest: Path, max_mb: int, progress=lambda msg: None) -> None:
+def download(url: str, dest: Path, max_mb: int, progress=lambda msg, *_, **__: None) -> None:
     too_big = PodcastError(f"El episodio pesa demasiado (máx. {max_mb} MB).")
     limit, deadline, done, shown = max_mb * 2**20, time.monotonic() + DOWNLOAD_SECONDS, 0, None
-    progress("Descargando el episodio…")
+    progress("Descargando el episodio…", "download")
     with open_url(url) as res:
         if res.headers.get_content_type().startswith("text/"):
             raise PodcastError("Ese enlace no devolvió un archivo de audio.")
@@ -148,7 +148,7 @@ def download(url: str, dest: Path, max_mb: int, progress=lambda msg: None) -> No
                 f.write(chunk)
                 if total and (pct := done * 100 // total) != shown:
                     shown = pct
-                    progress(f"Descargando el episodio… {pct} %")
+                    progress(f"Descargando el episodio… {pct} %", "download", done / total)
     if not done or done < total:  # http.client doesn't raise when a sized read() comes up short
         raise PodcastError("Se cortó la descarga del episodio. Inténtalo de nuevo.")
 

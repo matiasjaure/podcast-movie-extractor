@@ -11,12 +11,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 
 os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfile.mkdtemp())
 
 import app as web  # noqa: E402
 import podcast_import as pi  # noqa: E402
 import podcast_movies as pm  # noqa: E402
+
+web.ROOT = Path(tempfile.mkdtemp())  # transcripts cached by an earlier run must not leak in
+web.TRANSCRIPTS, web.IMPORTS = web.ROOT / "transcripts", web.ROOT / "imports"
 
 TMDB = pm.Tmdb  # the real one, before tests stub it
 EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
@@ -413,6 +417,36 @@ class AppTest(unittest.TestCase):
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 7), 0.3)  # Friday, peak
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 4), 0.15)
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 26, 7), 0.15)  # Saturday
+
+    def test_job_reports_progress(self):
+        release = threading.Event()
+
+        def slow(audio, model, progress=None):
+            progress("Transcribiendo… 50%", "transcribe", 0.5, words=7, heard="hola")
+            release.wait(5)
+            return [[[0, 1, "Chihiro"]]]
+        pm.transcribe = slow
+
+        def post():
+            audio = f"progress {time.time()}".encode()
+            return self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "e.mp3"), "minutes": "10"}).get_json()["id"]
+        first = post()
+        for _ in range(50):
+            p = self.client.get(f"/api/jobs/{first}").get_json()["progress"]
+            if p["facts"].get("words"):
+                break
+            time.sleep(0.05)
+        second = post()
+        self.assertEqual((p["facts"]["words"], p["facts"]["audio_seconds"], p["ahead"]), (7, 600, 0))
+        self.assertEqual([(x["id"], x["state"]) for x in p["stages"]][:2], [("transcribe", "active"), ("voices", "pending")])
+        self.assertGreater(p["eta"], 0)
+        waiting = self.client.get(f"/api/jobs/{second}").get_json()["progress"]
+        self.assertEqual((waiting["eta"], waiting["ahead"]), (None, 1))
+        release.set()
+        self.wait(second)
+        done = self.wait(first)
+        self.assertEqual((done["progress"]["percent"], done["progress"]["eta"]), (100, None))
+        self.assertTrue(self.client.get("/api/jobs/nope").get_json()["lost"])
 
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})
