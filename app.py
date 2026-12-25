@@ -35,8 +35,8 @@ HERE = Path(__file__).parent
 ROOT = HERE / "out"
 DATA_DIR = Path(os.environ.get("DATA_DIR", HERE / "data"))
 AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".webm", ".mp4", ".txt"}
-MODELS = {"tiny", "base", "small", "medium", "large-v3"}
-DEFAULT_MODEL = os.environ.get("WHISPER_MODEL", "medium")
+MODELS = {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"}
+DEFAULT_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", 300)) * 1024 * 1024

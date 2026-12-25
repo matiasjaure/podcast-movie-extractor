@@ -3,7 +3,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 # Bake the Whisper model into the image so a cold start doesn't download it.
-ARG WHISPER_MODEL=medium
+ARG WHISPER_MODEL=large-v3-turbo
 ENV HF_HOME=/models WHISPER_MODEL=${WHISPER_MODEL} PORT=5000
 RUN python -c "import os; from faster_whisper import WhisperModel; WhisperModel(os.environ['WHISPER_MODEL'], device='cpu', compute_type='int8')"
 # Voice separation models: same files as SEGMENTATION and VOICE_PRINT in podcast_movies.py.

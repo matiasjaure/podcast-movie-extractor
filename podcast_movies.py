@@ -21,7 +21,10 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -230,6 +233,7 @@ class Llm:
         self.provider = self.info["provider"]
         self.key_env = PROVIDERS[self.provider]["key_env"]
         self.key = key or os.environ.get(self.key_env)
+        self.lock = threading.Lock()  # several parts are asked for at once
         self.cost: float | None = 0.0 if self.info["prices"] else None  # USD; None = price unknown
 
     def _spend(self, tokens_in: int, tokens_out: int) -> None:
@@ -240,7 +244,8 @@ class Llm:
         half = price.get("half_off_peak") and off_peak(now)
         if "over" in price and tokens_in > price["over"]["tokens"]:
             price = price["over"]
-        self.cost += (tokens_in * price["in"] + tokens_out * price["out"]) / 1e6 / (2 if half else 1)
+        with self.lock:
+            self.cost += (tokens_in * price["in"] + tokens_out * price["out"]) / 1e6 / (2 if half else 1)
 
     def check(self) -> None:
         """Free request that fails fast if the key is wrong or can't use the model."""
@@ -343,23 +348,37 @@ def timestamp(seconds: float) -> str:
     return f"{m // 60}:{m % 60:02}:{sec:02}"
 
 
-def transcribe(audio, model_size: str, progress=no_progress) -> list[list]:
-    """Whisper segments, each a list of [start, end, word]. `audio`: 16 kHz mono samples."""
-    from faster_whisper import WhisperModel
+def transcribe(audio, model_size: str, progress=no_progress, threads: int = 0) -> list[list]:
+    """Phrases, each a list of [start, end, word]. `audio`: 16 kHz mono samples. `threads`: 0 = all the cores."""
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
 
-    if model_size not in _models:
+    threads = threads or os.cpu_count() or 1  # the library would stop at 4
+    if (model_size, threads) not in _models:
         progress(f"Cargando modelo {model_size}…", "transcribe")
-        _models[model_size] = WhisperModel(model_size, compute_type="auto")
-    model = _models[model_size]
-    segments, info = model.transcribe(audio, language="es", vad_filter=True, word_timestamps=True)
+        _models.clear()  # one at a time: they take gigabytes
+        _models[model_size, threads] = WhisperModel(model_size, compute_type="auto", cpu_threads=threads)
+    # Several stretches of audio at once: half the time of one after another, with the same words.
+    model = BatchedInferencePipeline(_models[model_size, threads])
+    segments, info = model.transcribe(audio, language="es", word_timestamps=True, batch_size=8)
     total = info.duration or 1
     out, words = [], 0
     for seg in segments:
-        out.append([[round(float(w.start), 2), round(float(w.end), 2), w.word.strip()] for w in seg.words or []])
-        words += len(out[-1])
+        out += phrases([[round(float(w.start), 2), round(float(w.end), 2), w.word.strip()] for w in seg.words or []])
+        words += len(seg.words or [])
         done = min(seg.end / total, 1)
-        progress(f"Transcribiendo… {done:.0%}", "transcribe", done, words=words, heard=seg.text.strip())
-    return [seg for seg in out if seg]
+        progress(f"Transcribiendo… {done:.0%}", "transcribe", done, words=words, heard=seg.text.strip()[-120:])
+    return out
+
+
+def phrases(words: list[list]) -> list[list]:
+    """Cuts a stretch of up to 30 seconds where a sentence ends or somebody pauses, so every line has its own time."""
+    out: list[list] = []
+    for w in words:
+        last = out[-1][-1] if out else None
+        if not last or last[2].endswith((".", "?", "!", "…")) or w[0] - last[1] > .7 or len(out[-1]) >= 14:
+            out.append([])
+        out[-1].append(w)
+    return out
 
 
 # Both are downloaded once from Hugging Face (~35 MB). The Dockerfile bakes the same files in.
@@ -367,13 +386,13 @@ SEGMENTATION = ("csukuangfj/sherpa-onnx-pyannote-segmentation-3-0", "model.onnx"
 VOICE_PRINT = ("csukuangfj/speaker-embedding-models", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx")
 
 
-def diarize(audio, speakers: int = 0, progress=no_progress) -> list[list]:
-    """Who speaks when: [start, end, voice number]. `speakers`: how many people, 0 = find out."""
+def diarize(audio, speakers: int = 0, progress=no_progress, threads: int = 0) -> list[list]:
+    """Who speaks when: [start, end, voice number]. `speakers`: how many people, 0 = find out. `threads`: 0 = all the cores."""
     import sherpa_onnx as so
     from huggingface_hub import hf_hub_download
 
     progress("Distinguiendo las voces…", "voices")
-    threads = os.cpu_count() or 1
+    threads = threads or os.cpu_count() or 1
     engine = so.OfflineSpeakerDiarization(so.OfflineSpeakerDiarizationConfig(
         segmentation=so.OfflineSpeakerSegmentationModelConfig(
             pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=hf_hub_download(*SEGMENTATION)),
@@ -388,6 +407,46 @@ def diarize(audio, speakers: int = 0, progress=no_progress) -> list[list]:
 
     turns = engine.process(audio, callback=on_chunk).sort_by_start_time()
     return [[round(t.start, 2), round(t.end, 2), t.speaker] for t in turns]
+
+
+class Diarizer:
+    """`diarize` in a process of its own, while this one transcribes (in a thread it would hold everything up)."""
+
+    CHILD = """import json, sys, numpy, podcast_movies as pm
+say = lambda x: print("@" + json.dumps(x), flush=True)
+say(pm.diarize(numpy.load(sys.argv[1]), int(sys.argv[2]), lambda message, stage, done=None, **_: done and say(done), int(sys.argv[3])))"""
+
+    def __init__(self, audio, speakers: int, threads: int):
+        import numpy
+        self.folder = tempfile.TemporaryDirectory()
+        numpy.save(f"{self.folder.name}/audio.npy", audio)
+        self.done, self.turns = 0.0, None
+        self.process = subprocess.Popen([sys.executable, "-c", self.CHILD, f"{self.folder.name}/audio.npy", str(speakers), str(threads)],
+                                        cwd=Path(__file__).parent, stdout=subprocess.PIPE, text=True)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self) -> None:
+        for line in self.process.stdout:
+            if line.startswith("@"):  # the rest is chatter of the libraries
+                value = json.loads(line[1:])
+                if isinstance(value, list):
+                    self.turns = value
+                else:
+                    self.done = value
+
+    def result(self, progress=no_progress) -> list[list]:
+        while self.reader.is_alive():
+            progress(f"Distinguiendo las voces… {self.done:.0%}", "voices", self.done)
+            self.reader.join(.5)
+        if self.process.wait() or self.turns is None:
+            raise RuntimeError(f"voices: exit code {self.process.returncode}")
+        return self.turns
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        self.folder.cleanup()
 
 
 def label_words(segments: list[list], turns: list[list]) -> str:
@@ -421,6 +480,9 @@ def _cached(path: Path, compute):
     return data
 
 
+PARALLEL_CORES = 4  # with fewer, transcribing and telling voices apart at once gains nothing
+
+
 def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn) -> str:
     """audio -> transcript with voices. Each slow step is cached on its own, so retrying with
     other names or another number of people doesn't transcribe again."""
@@ -435,14 +497,25 @@ def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn)
             progress("Audio listo", audio_seconds=len(samples[0]) / 16000)
         return samples[0]
 
-    segments = _cached(cache / f"words-{model}.json", lambda: transcribe(audio(), model, progress))
-    progress("Transcripción lista", words=sum(map(len, segments)), audio_seconds=segments[-1][-1][1] if segments and not samples else 0)
+    words, voices = cache / f"words-{model}.json", cache / f"voices-{speakers}.json"
+    cores, apart = os.cpu_count() or 1, None
+    if cores >= PARALLEL_CORES and not words.exists() and not voices.exists():
+        # Both at once, with the cores shared out so that they end at about the same time.
+        share = round(cores * 3 / 8)
+        apart = Diarizer(audio(), speakers, share)
+        cores -= share
     try:
-        turns = _cached(cache / f"voices-{speakers}.json", lambda: diarize(audio(), speakers, progress))
-    except Exception as e:  # an unlabelled transcript is still useful
-        print(f"diarize: {type(e).__name__}: {e}", file=sys.stderr)
-        warn("No se pudieron distinguir las voces, así que no se indica quién dijo cada cosa.")
-        turns = []
+        segments = _cached(words, lambda: transcribe(audio(), model, progress, threads=cores))
+        progress("Transcripción lista", words=sum(map(len, segments)), audio_seconds=segments[-1][-1][1] if segments and not samples else 0)
+        try:
+            turns = _cached(voices, lambda: apart.result(progress) if apart else diarize(audio(), speakers, progress))
+        except Exception as e:  # an unlabelled transcript is still useful
+            print(f"diarize: {type(e).__name__}: {e}", file=sys.stderr)
+            warn("No se pudieron distinguir las voces, así que no se indica quién dijo cada cosa.")
+            turns = []
+    finally:
+        if apart:
+            apart.close()
     progress("Voces listas", voices=len({t[2] for t in turns}))
     return label_words(segments, turns)
 
@@ -659,12 +732,23 @@ def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None
     found: dict[str, dict] = {}
     parts = list(chunks(transcript))
     speakers = speakers_in(transcript)
-    for i, part in enumerate(parts, 1):
-        progress(f"Buscando películas en el texto… {i}/{len(parts)}", "extract", (i - 1) / len(parts),
-                 part=i, parts=len(parts), movies=len(found))
-        when = f"\n\nEl episodio es del {day}." if day else ""
-        data = llm.ask_json(f"{EXTRACT_PROMPT}{when}\n\n<transcripcion>\n{part}\n</transcripcion>",
-                            EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
+    when, ready = f"\n\nEl episodio es del {day}." if day else "", []
+
+    def ask(i: int) -> dict:
+        data = llm.ask_json(f"{EXTRACT_PROMPT}{when}\n\n<transcripcion>\n{parts[i]}\n</transcripcion>",
+                            EXTRACT_SCHEMA, f"fragmento {i + 1}/{len(parts)}")
+        ready.append(len(data["movies"]))
+        report()
+        return data
+
+    def report():
+        progress(f"Buscando películas en el texto… {len(ready)}/{len(parts)}", "extract", len(ready) / len(parts),
+                 parts=len(parts), movies=sum(ready))
+
+    report()
+    with ThreadPoolExecutor(4) as pool:  # the answers come back in the order of the parts
+        answers = list(pool.map(ask, range(len(parts))))
+    for part, data in zip(parts, answers):
         finder = QuoteFinder(part, speakers)
         for item in data["movies"]:
             name = item.get("title_original") or item.get("title_mentioned")
@@ -1096,7 +1180,7 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
                                      encoding="utf-8")
 
 
-def run_pipeline(source: Path, out: Path, model: str = "medium", progress=no_progress,
+def run_pipeline(source: Path, out: Path, model: str = "large-v3-turbo", progress=no_progress,
                  names: list[str] = (), cache: Path | None = None,
                  llm: Llm | None = None, tmdb_key: str | None = None,
                  warn=lambda msg: print(msg, file=sys.stderr), day: str = "") -> list[Movie]:
@@ -1134,7 +1218,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("audio", type=Path, help="audio file: .mp3, .m4a, .wav… (or a .txt transcript to skip transcription)")
     ap.add_argument("-o", "--out", type=Path, help="output dir (default: ./out/<file name>)")
-    ap.add_argument("--model", default="medium", help="faster-whisper model: small, medium, large-v3 (default medium)")
+    ap.add_argument("--model", default="large-v3-turbo", help="faster-whisper model: small, medium, large-v3-turbo, large-v3 (default large-v3-turbo)")
     ap.add_argument("--speakers", default="", help='everybody who speaks, e.g. "Fio, Calo" (default: find out)')
     ap.add_argument("--date", default="", help="when the episode came out, yyyy-mm-dd: helps to pick the right movie")
     ap.add_argument("--llm", default=EXTRACT_MODEL, help=f"{', '.join(LLMS)} (default {EXTRACT_MODEL})")

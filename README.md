@@ -103,9 +103,9 @@ are sent per address, per IP and per day.
 Deploy the repo as a **Docker** service and set `TMDB_API_KEY` and the keys of the LLMs you use as environment variables.
 The app listens on `$PORT`; health check: `/healthz`.
 
-- **RAM**: Whisper `small` ≈ 1 GB, `medium` ≈ 2–3 GB, `large-v3` ≈ 4–5 GB.
-- **Telling voices apart** adds roughly 10% of the audio's length on 4 cores.
-- **Speed (CPU)**: `medium` takes roughly the length of the audio; `small` about 3× faster.
+- **RAM**: Whisper `small` ≈ 1 GB, `medium` and `large-v3-turbo` ≈ 2–3 GB, `large-v3` ≈ 4–5 GB.
+- **Speed (CPU)**: `large-v3-turbo` takes about 16% of the audio's length on 4 cores and telling the voices apart another 10%.
+  With 4 cores or more both run at once, each with its share.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
 

@@ -35,7 +35,8 @@ interface Env extends AuthEnv {
 }
 
 const PORT = 8080;
-const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB: Whisper "medium" fits comfortably
+// CPU is billed by use, so more cores finish sooner for about the same money. Memory is billed while it is awake.
+const INSTANCE = { vcpu: 8, memoryMib: 12288, diskMb: 16000 };
 const IDLE_MS = 30 * 60 * 1000; // the results page polls, so a running job keeps it awake
 const PASS_THROUGH = ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "TMDB_API_KEY", "WHISPER_MODEL"] as const;
 const MAX_NAME = 120;

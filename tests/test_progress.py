@@ -10,9 +10,9 @@ import job_progress as jp  # noqa: E402
 class ProgressTest(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
-        patch = mock.patch.dict(jp.measured, clear=True)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.dict(jp.measured, clear=True), mock.patch.object(jp, "CORES", 8), mock.patch.dict(jp.WHISPER, {"large-v3-turbo": 1.0})):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def job(self, stages=("transcribe", "voices", "names", "extract", "tmdb", "relate"), **kw):
         return jp.Progress(stages, clock=lambda: self.now, **kw)
@@ -23,7 +23,7 @@ class ProgressTest(unittest.TestCase):
         self.assertIsNone(p.snapshot()["eta"])
         p.start()
         p("x", "transcribe")
-        self.assertAlmostEqual(p.snapshot()["eta"], 3600)  # medium: as long as the audio
+        self.assertAlmostEqual(p.snapshot()["eta"], 3600)  # as slow as set above
         self.now += 900
         p("x", "transcribe", 0.5)  # twice as fast as guessed
         s = p.snapshot()
@@ -57,7 +57,7 @@ class ProgressTest(unittest.TestCase):
         p("x", "transcribe", 0.9)
         self.now = 400
         p("x", "voices")
-        self.assertEqual(jp.measured, {("transcribe", "medium"): 0.4})
+        self.assertEqual(jp.measured, {("transcribe", "large-v3-turbo"): 0.4})
 
 
 if __name__ == "__main__":

@@ -59,8 +59,9 @@ class AppTest(unittest.TestCase):
     def setUp(self):
         import faster_whisper.audio
         faster_whisper.audio.decode_audio = lambda path: []
-        pm.transcribe = lambda audio, model, progress=None: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
+        pm.transcribe = lambda audio, model, progress=None, **_: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
         pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
+        pm.PARALLEL_CORES = 999  # the stubs only exist in this process
         pm.name_voices = lambda transcript, names, llm=None: transcript
         pm.extract_movies = lambda t, progress=None, llm=None, day="": [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
@@ -377,9 +378,57 @@ class AppTest(unittest.TestCase):
         err = anthropic.AuthenticationError("bad", response=httpx.Response(401, request=req), body=None)
         self.assertIn("console.anthropic.com", web.friendly_error(err))
 
+    def test_voices_apart_while_transcribing(self):
+        import numpy
+        import faster_whisper.audio
+        faster_whisper.audio.decode_audio = lambda path: numpy.zeros(16000, "float32")
+        pm.PARALLEL_CORES = 1
+        real, seen = pm.Diarizer.CHILD, []
+        self.addCleanup(setattr, pm.Diarizer, "CHILD", real)
+
+        def listen(child):
+            pm.Diarizer.CHILD = child
+            return pm.listen(Path("x.mp3"), "m", 0, Path(tempfile.mkdtemp()), lambda *a, **k: seen.append(a), warnings.append)
+        warnings = []
+        text = listen("import time; print('chatter'); print('@0.5', flush=True); time.sleep(.9); print('@[[0, 2, 0], [2, 3, 1]]')")
+        self.assertEqual(text, "[0:00:00] Voz 1: hablamos de\n[0:00:02] Voz 2: Chihiro")
+        self.assertIn(("Distinguiendo las voces… 50%", "voices", 0.5), seen)
+        self.assertEqual(warnings, [])
+        self.assertEqual(listen("raise SystemExit(3)"), "[0:00:00] hablamos de Chihiro")  # still useful without them
+        self.assertEqual(len(warnings), 1)
+
+        started = []
+        real_close = pm.Diarizer.close
+        self.addCleanup(setattr, pm.Diarizer, "close", real_close)
+        pm.Diarizer.close = lambda d: (real_close(d), started.append(d))
+        pm.transcribe = mock.Mock(side_effect=RuntimeError("x"))
+        with self.assertRaises(RuntimeError):
+            listen("import time; time.sleep(60)")
+        self.assertIsNotNone(started[0].process.returncode)  # not left running
+
+    def test_long_stretches_are_cut_into_phrases(self):
+        w = lambda *words: [[i, i + .9, x] for i, x in enumerate(words)]  # noqa: E731
+        self.assertEqual([[x[2] for x in p] for p in pm.phrases(w("Hola.", "Vi", "Dune.", "Sí"))], [["Hola."], ["Vi", "Dune."], ["Sí"]])
+        self.assertEqual([len(p) for p in pm.phrases(w(*["a"] * 30))], [14, 14, 2])
+        self.assertEqual(len(pm.phrases([[0, 1, "a"], [2, 3, "b"]])), 2)  # a pause
+        self.assertEqual(pm.phrases([]), [])
+
+    def test_parts_are_asked_at_once_and_stay_in_order(self):
+        both = threading.Barrier(2, timeout=5)
+
+        class Slow:
+            def ask_json(self, prompt, schema, what):
+                both.wait()  # breaks if they go one after another
+                first = what == "fragmento 1/2"
+                time.sleep(.2 if first else 0)
+                return {"movies": [{"title_mentioned": n, "title_original": n, "quotes": [], "opinions": []} for n in (["A", "B"] if first else ["B", "C"])]}
+        with mock.patch.object(pm, "chunks", lambda t: ["uno", "dos"]):
+            got = EXTRACT("x", llm=Slow())
+        self.assertEqual([m["title_mentioned"] for m in got], ["A", "B", "C"])
+
     def test_retry_reuses_transcript(self):
         calls = []
-        pm.transcribe = lambda audio, model, progress=None: calls.append(1) or [[[0, 1, "Chihiro"]]]
+        pm.transcribe = lambda audio, model, progress=None, **_: calls.append(1) or [[[0, 1, "Chihiro"]]]
         audio = f"same audio bytes {time.time()}".encode()  # unique: the cache outlives the test run
         for _ in range(2):
             job_id = self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "ep.mp3")}).get_json()["id"]
@@ -482,7 +531,7 @@ class AppTest(unittest.TestCase):
     def test_job_reports_progress(self):
         release = threading.Event()
 
-        def slow(audio, model, progress=None):
+        def slow(audio, model, progress=None, **_):
             progress("Transcribiendo… 50%", "transcribe", 0.5, words=7, heard="hola")
             release.wait(5)
             return [[[0, 1, "Chihiro"]]]
@@ -527,7 +576,7 @@ class AppTest(unittest.TestCase):
         def fake_download(u, dest, max_mb, progress=None):
             urls.append(u)
             dest.write_bytes(b"audio")
-        pm.transcribe = lambda audio, model, progress=None: heard.append(1) or [[[0, 1, "Chihiro"]]]
+        pm.transcribe = lambda audio, model, progress=None, **_: heard.append(1) or [[[0, 1, "Chihiro"]]]
 
         def run(u):
             r = self.client.post("/api/jobs", data={"episode_url": u, "episode_name": "277: ¿Título?"})

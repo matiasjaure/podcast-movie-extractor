@@ -5,6 +5,7 @@ stages that can measure it; the others are timed against a guess.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -19,8 +20,11 @@ STAGES = {
 }
 TEXT_ONLY = ("extract", "tmdb", "relate")
 FIXED = {"download": 15, "names": 15, "tmdb": 25, "relate": 25}  # seconds, first guesses
-WHISPER = {"tiny": 0.1, "base": 0.15, "small": 0.35, "medium": 1.0, "large-v3": 2.0}  # x length of the audio, 2 vCPU
-PART_SECONDS = 25  # one LLM call, which covers about 26 minutes of audio
+# First guesses, x length of the audio on 8 cores, 5 of which transcribe while the other 3 tell the voices apart.
+WHISPER = {"tiny": 0.02, "base": 0.03, "small": 0.06, "medium": 0.14, "large-v3-turbo": 0.14, "large-v3": 0.3}
+VOICES = 0.02  # what is left of it by then
+CORES = os.cpu_count() or 1
+PART_SECONDS = 25  # one LLM call, which covers about 26 minutes of audio; 4 at once
 PART_AUDIO = 26 * 60
 
 # What the audio stages really took on this machine, x length of the audio: later jobs start with a better guess.
@@ -28,7 +32,7 @@ measured: dict[tuple[str, str], float] = {}
 
 
 class Progress:
-    def __init__(self, stages, whisper: str = "medium", audio_seconds: float = 0, clock=time.monotonic):
+    def __init__(self, stages, whisper: str = "large-v3-turbo", audio_seconds: float = 0, clock=time.monotonic):
         self.stages = list(stages)
         self.whisper = whisper
         self.facts: dict = {"audio_seconds": audio_seconds} if audio_seconds > 0 else {}
@@ -78,10 +82,10 @@ class Progress:
     def _guess(self, stage: str) -> float:
         audio = self.facts.get("audio_seconds", 3600)
         if stage == "extract":
-            return PART_SECONDS * self.facts.get("parts", max(1, -(-audio // PART_AUDIO)))
+            return PART_SECONDS * -(-self.facts.get("parts", max(1, -(-audio // PART_AUDIO))) // 4)
         if stage in ("transcribe", "voices"):
-            rate = WHISPER.get(self.whisper, 1.0) if stage == "transcribe" else 0.2
-            return audio * measured.get((stage, self.whisper), rate)
+            rate = WHISPER.get(self.whisper, 0.14) if stage == "transcribe" else VOICES
+            return audio * measured.get((stage, self.whisper), rate * 8 / CORES)
         return FIXED[stage]
 
     def _remaining(self, now: float) -> float:
