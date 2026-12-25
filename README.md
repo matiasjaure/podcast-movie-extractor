@@ -10,7 +10,12 @@ Writing the names in the form ("Fio, Calo") helps, and they can be corrected aft
 (compared in the episode, influence, saga). Themes and relations come from the LLM; shared people come from the TMDB credits,
 so lists saved by older versions still get a (simpler) map.
 
-Results can be **saved as named lists** ("Mis listas"), reopened later, renamed, merged (add a new episode's movies to an
+Every finished analysis is **saved automatically** with its movies, map, transcript, author, date and settings:
+- **Shareable link** (`/a/<id>`): opens on the map, read-only for everybody else, with a title and poster in chat previews.
+- **Board** ("Episodios"): every analyzed episode with a thumbnail of its map, grouped by podcast.
+- **Comparison** of two analyses of the same episode: settings, movies only one of them found, and opinions.
+
+Results can also be **saved as named lists** ("Mis listas"), reopened later, renamed, merged (add a new episode's movies to an
 existing list, without duplicates), edited (remove movies) and exported as a CSV you can import into Letterboxd.
 
 ```
@@ -63,7 +68,9 @@ npx wrangler secret put ANTHROPIC_API_KEY    # optional, see the warning below
   low risk. Setting any LLM key lets anyone with the URL spend your credits.
 - The container sleeps after 30 min without requests. The first visit after that takes ~20 s to wake it up.
 - Each deploy gets a fresh container instance (named after the Worker version), so changes are live on the next
-  request. A job that is running while you deploy is lost (the old instance just sleeps). Saved lists are unaffected.
+  request. A job that is running while you deploy finishes in the old instance and shows up on the board, but the page that
+  was waiting for it stops following it. Saved lists and analyses are unaffected.
+- Once a job has started, its tab can be closed: the Worker checks it every minute and stores the result.
 - API keys are checked before the upload starts (`POST /api/check-keys`), so a bad key fails in about a second.
 - Uploads go through the Worker, which caps request bodies at 100 MB (the app allows 95 MB). A 1 h mp3 at 128 kbps is ~57 MB.
   Episodes imported from a link are downloaded by the container, so only `MAX_IMPORT_MB` (default 300) applies to them.
@@ -99,6 +106,14 @@ movie details), then use **Mis listas → Importar lista** on the other one. Imp
 
 API (same on both): `GET/POST /api/lists`, `GET/PUT/DELETE /api/lists/<id>`. A list is `{name, source, movies[]}`;
 each movie keeps the full details, so saved lists don't need TMDB to be displayed again.
+
+## Saved analyses
+Stored next to the lists (table `analyses`). There is no login: **anybody who can open the site sees the board, including
+transcripts**. Editing or deleting an analysis takes a key that only the browser that started it has (in its
+localStorage), so clearing the browser's data makes the analysis read-only for good.
+
+API (same on both): `GET /api/analyses`, `GET/PUT/DELETE /api/analyses/<id>` (the last two need the `X-Edit-Key` header),
+`GET /api/analyses/<id>/transcript`. Unlike analyses, lists can be changed by anybody who can open the site.
 
 ## Letterboxd
 Letterboxd's API is invite-only, so lists can't be created automatically. After processing, click

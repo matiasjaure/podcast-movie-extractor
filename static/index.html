@@ -65,8 +65,8 @@ dt{color:var(--mute)} dd{margin:0}
 .tabs button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:600}
 .flash{outline:2px solid var(--acc);outline-offset:2px}
 /* The map is a night sky in both themes. */
-.sky{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4;
-  background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
+.sky,.mini{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4}
+.sky{background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
 .sky-map{position:relative;overflow:hidden;min-width:0;min-height:0}
 .sky-map>svg{display:block;width:100%;height:100%;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .sky-map>svg.panning{cursor:grabbing}
@@ -129,6 +129,29 @@ body:has(.sky.full){overflow:hidden}
 .pills label:has(:checked){background:var(--card2);border-color:var(--acc)}
 .pills input{accent-color:var(--acc);margin:0}
 h2{font-size:18px;margin:4px 0 12px}
+.form2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.form2 label input{margin-top:4px;color:var(--fg)}
+.facts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.show{margin:0 0 30px}
+.show>h2{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;align-items:start}
+.ep{background:var(--card);border-radius:12px;overflow:hidden}
+.ep .mini{display:block;height:180px;background:#0d1420;color:#9fb0c4;font-size:13px;text-decoration:none}
+.ep .mini svg{display:block;width:100%;height:100%}
+.ep .mini p{margin:0;height:100%;display:flex;align-items:center;justify-content:center;padding:0 20px;text-align:center}
+.ep .in{padding:14px}
+.ep h3{margin:0;font-size:16px;overflow-wrap:anywhere}
+.ep ul{list-style:none;margin:10px 0 0;padding:0}
+.ep li{border-top:1px solid var(--line);padding:9px 0;font-size:14px}
+.ep li:last-child{padding-bottom:0}
+.ep li a{font-weight:600}
+.cmp{width:100%;border-collapse:collapse;font-size:14px}
+.cmp th,.cmp td{text-align:left;padding:8px 10px 8px 0;border-top:1px solid var(--line);vertical-align:top}
+.cmp thead th{border-top:0}
+.cmp tbody th{font-weight:400;color:var(--mute)}
+.cmp tr.diff td{font-weight:600}
+.cmp .senti-bar{min-width:70px;margin:8px 8px 2px 0}
+@media(max-width:560px){.form2{grid-template-columns:1fr}}
 @media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
 </style>
 </head>
@@ -136,7 +159,7 @@ h2{font-size:18px;margin:4px 0 12px}
 <main>
 <header>
   <h1>🎬 Podcast → Películas</h1>
-  <nav><a href="#/" id="nav-new">Analizar</a><a href="#/lists" id="nav-lists">Mis listas</a></nav>
+  <nav><a href="/#/" id="nav-new">Analizar</a><a href="/#/board" id="nav-board">Episodios</a><a href="/#/lists" id="nav-lists">Mis listas</a></nav>
 </header>
 <div id="view"></div>
 </main>
@@ -151,6 +174,12 @@ h2{font-size:18px;margin:4px 0 12px}
     <p class="mute small" style="text-align:center;margin:12px 0">o sube el archivo</p>
     <div class="drop" id="drop">Arrastra el audio aquí o haz clic<br><span class="mute" id="fname"></span>
       <input type="file" id="file" name="file" accept=".mp3,.m4a,.wav,.ogg,.flac,audio/*,.txt" hidden></div>
+    <div class="form2">
+      <label>Podcast<input type="text" id="podcast" name="podcast" maxlength="120" list="podcasts" autocomplete="off" placeholder="Nombre del programa"></label>
+      <label>Episodio<input type="text" id="epname" name="episode_name" maxlength="120" autocomplete="off" placeholder="Título del episodio"></label>
+    </div><datalist id="podcasts"></datalist>
+    <label for="by">Tu nombre <span class="small">(para que se sepa quién lo analizó)</span></label>
+    <input type="text" id="by" name="analyzed_by" maxlength="120" autocomplete="name" placeholder="Opcional">
     <label for="model">Modelo de transcripción</label>
     <select name="model" id="model">
       <option value="small">small (rápido)</option>
@@ -173,8 +202,8 @@ h2{font-size:18px;margin:4px 0 12px}
     <div id="tk-field" hidden><label for="tk">Clave de TMDB <span class="small">(themoviedb.org → Ajustes → API: «API Key» o «API Read Access Token»)</span></label>
     <input type="password" id="tk" name="tmdb_api_key" autocomplete="off" placeholder="eyJ… o 32 caracteres"></div>
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
+    <p class="small mute" style="margin-bottom:0">Al terminar, el resultado queda guardado en <a href="/#/board">Episodios</a>, con la transcripción, y lo puede ver cualquiera que entre a esta web.</p>
   </form>
-  <section id="res"></section>
 </template>
 
 <script>
@@ -191,7 +220,11 @@ const api = async (path, opts = {}) => {
 const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("es", {day: "numeric", month: "short", year: "numeric"}) : "";
 const hm = min => min ? `${Math.floor(min / 60)} h ${min % 60} min` : "";
 
-let lastResult = null; // {name, movies, jobId}
+const stored = (key, value) => { // localStorage, which may be blocked
+  try { if (value === undefined) return localStorage.getItem(key) || ""; localStorage.setItem(key, value); } catch { return ""; }
+};
+// Whoever starts an analysis gets the key to edit it: {analysis id: key}
+const editKeys = () => { try { return JSON.parse(stored("editKeys")) || {}; } catch { return {}; } };
 let chosen = null; // episode picked from a link: {title, podcast, date, minutes, audio_url}
 
 // ---------- what the podcast says about a movie
@@ -631,7 +664,8 @@ async function pickMovie(m, onPick, onRemove) {
   search();
 }
 
-// Cards / map switch, used for fresh results and for saved lists. `onChange(movies)` stores an edit.
+// Cards / map switch, used for analyses and saved lists. `onChange(movies, names)` stores an edit (`names`: people
+// renamed, {old: new}); without it nothing can be edited.
 let moviesTab = "cards";
 function flashCard(id) {
   const card = document.getElementById(`movie-${id}`);
@@ -640,15 +674,15 @@ function flashCard(id) {
 function mountMovies(el, movies, onChange, removable = false) {
   const draw = () => {
     const speakers = speakersOf(movies), unnamed = speakers.some(n => /^Voz \d+$/.test(n));
-    el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
-        <form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
-        <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>` : "") +
+    el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed && onChange ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
+        ${!onChange ? `<p class="small">Los nombres se deducen de la conversación. Los puede corregir quien hizo el análisis.</p></details>` : `<form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
+        <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>`}` : "") +
       `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button>${moviesTab === "map" ? "" : `<label>Orden <select class="order">${Object.entries(ORDERS).map(([k, [name]]) => `<option value="${k}" ${k === currentOrder() ? "selected" : ""}>${name}</option>`).join("")}</select></label>`}</div><div class="pane"></div>`;
     const pane = $(".pane", el), form = $(".voices form", el);
     if (form) form.onsubmit = ev => {
       ev.preventDefault();
       const names = Object.fromEntries([...form.querySelectorAll("input")].map(i => [i.dataset.old, i.value.trim()]).filter(([a, b]) => b && a !== b));
-      if (Object.keys(names).length) onChange(renameSpeakers(movies, names));
+      if (Object.keys(names).length) onChange(renameSpeakers(movies, names), names);
     };
     el.querySelectorAll("[data-tab]").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === moviesTab); b.onclick = () => { moviesTab = b.dataset.tab; draw(); }; });
     if (moviesTab === "map") return showMap(pane, movies, id => { moviesTab = "cards"; draw(); flashCard(id); });
@@ -761,7 +795,7 @@ async function showNew() {
   drop.onclick = () => file.click();
   file.onchange = () => {
     $("#fname").textContent = file.files[0]?.name || "";
-    if (file.files.length) { $("#link").value = ""; clearEpisodes(); }
+    if (file.files.length) { $("#link").value = ""; clearEpisodes(); $("#epname").value = file.files[0].name.replace(/\.\w+$/, "").slice(0, 120); }
     measureFile(file.files[0]);
   };
   clearEpisodes();
@@ -773,8 +807,11 @@ async function showNew() {
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
   }));
   $("#f").onsubmit = submitJob;
-  try { $("#sp").value = localStorage.getItem("speakers") || ""; } catch {}
-  if (lastResult) renderResult();
+  $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
+  try {
+    const names = [...new Set((await api("/api/analyses")).analyses.map(a => a.podcast).filter(Boolean))];
+    $("#podcasts").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
+  } catch {}
 }
 
 // ---------- LLM choice and what it will cost
@@ -891,8 +928,9 @@ async function findEpisodes() {
       <span>${esc(e.title)}<br><span class="small mute">${[e.podcast, e.date && fmtDate(e.date + "T12:00:00"), e.minutes && `${e.minutes} min`].filter(Boolean).map(esc).join(" · ")}</span></span>
     </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
   };
-  if (single) choose(eps[0]);
-  list.onchange = ev => { choose(eps[Number(ev.target.value)]); clearError(); };
+  const pick = e => { choose(e); $("#epname").value = e.title.slice(0, 120); $("#podcast").value = e.podcast.slice(0, 120); clearError(); };
+  if (single) pick(eps[0]);
+  list.onchange = ev => pick(eps[Number(ev.target.value)]);
   if ($("#epfilter")) {
     $("#epfilter").oninput = ev => draw(ev.target.value);
     $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
@@ -912,9 +950,9 @@ async function submitJob(ev) {
   if (config.providers.length && !provider) { st.className = "err"; st.textContent = "Elige qué IA quieres usar"; return; }
   const form = new FormData($("#f"));
   form.delete("provider"); form.delete("ep");
-  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_name", ep.title); }
-  try { localStorage.setItem("speakers", $("#sp").value.trim()); } catch {}
-  $("#res").innerHTML = ""; lastResult = null; go.disabled = true; st.className = "mute";
+  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_date", ep.date || ""); if (!form.get("episode_name").trim()) form.set("episode_name", ep.title); }
+  stored("speakers", $("#sp").value.trim()); stored("analyzedBy", $("#by").value.trim());
+  go.disabled = true; st.className = "mute";
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
   const keys = new FormData();
@@ -925,6 +963,7 @@ async function submitJob(ev) {
   let job;
   try { job = await api("/api/jobs", {method: "POST", body: form}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
+  stored("editKeys", JSON.stringify({...editKeys(), [job.id]: job.edit_key}));
   const poll = async () => {
     let s;
     try { s = await api(`/api/jobs/${job.id}`); } catch (e) { s = {state: "running", status: "Reconectando…"}; }
@@ -933,53 +972,183 @@ async function submitJob(ev) {
     if (s.state === "running") return setTimeout(poll, 1500);
     go.disabled = false;
     if (s.state === "error") { st.className = "err"; if (s.cost) st.textContent += ` (${s.llm} ya gastó ${usd(s.cost)})`; return; }
-    lastResult = {name: s.name, movies: s.movies, jobId: job.id, warning: s.warning, cost: s.cost, llm: s.llm};
-    renderResult();
+    moviesTab = "cards"; location.href = `/a/${job.id}`;
   };
   poll();
 }
 
-async function renderResult() {
-  const r = lastResult, res = $("#res");
-  let lists = [];
+// ---------- analyses: one page each (/a/<id>), a board and a comparison
+const SOURCES = {link: "Desde un enlace", file: "Archivo de audio", text: "Transcripción ya hecha"};
+const duration = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
+const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
+  ["Transcripción", c => c.whisper_model ? `Whisper ${c.whisper_model}` : SOURCES.text],
+  ["Análisis", c => c.llm],
+  ["Costo de la IA", c => c.cost ? usd(c.cost) : ""],
+  ["Versión de las instrucciones", c => c.version],
+  ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
+  ["Origen", c => SOURCES[c.source]],
+  ["Duración", c => duration((c.minutes || 0) * 60)],
+  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (duration(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
+];
+const byWhom = a => a.analyzed_by || "Anónimo";
+const fmtDay = d => d ? fmtDate(d + "T12:00:00") : "";
+const fmtTime = iso => new Date(iso).toLocaleString("es", {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"});
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const sameText = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+async function showAnalysis(id) {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  const url = `/api/analyses/${encodeURIComponent(id)}`, key = editKeys()[id];
+  let a, lists = [];
+  try { a = await api(url); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p><a href="/#/board">← Episodios</a>`; return; }
   try { lists = (await api("/api/lists")).lists; } catch {}
-  res.innerHTML = `<div class="card">
-      <h2 id="count"></h2>
-      <div class="row">
-        <select id="dest"><option value="">➕ Nueva lista</option>${lists.map(l => `<option value="${esc(l.id)}">Añadir a «${esc(l.name)}» (${l.count})</option>`).join("")}</select>
-        <input type="text" id="lname" maxlength="120" value="${esc(r.name)}" placeholder="Nombre de la lista">
-        <button id="save">Guardar lista</button>
-      </div>
-      <p class="row small" style="margin-top:12px">
-        <button class="alt" id="csv">CSV para Letterboxd</button>
-        ${r.jobId ? `<a class="btn alt" href="/files/${esc(r.jobId)}/transcript.txt">Transcripción</a>` : ""}
-        <span id="savest" class="mute"></span>
-      </p>
-      ${r.cost ? `<p class="small mute">Costo de ${esc(r.llm)}: ${usd(r.cost)}</p>` : ""}
-      ${r.warning ? `<p class="small err">${esc(r.warning)}</p>` : ""}
-    </div><div id="movies"></div>`;
-  const show = () => {
-    const n = r.movies.filter(m => m.matched !== false).length;
-    $("#count").textContent = `${n} película${n === 1 ? "" : "s"} encontrada${n === 1 ? "" : "s"}`;
-    mountMovies($("#movies"), r.movies, movies => { r.movies = movies; show(); });
-  };
-  show();
-  $("#dest").onchange = () => $("#lname").hidden = !!$("#dest").value;
-  $("#csv").onclick = () => download(`${slug(r.name)}.csv`, csvFor(r.movies));
-  $("#save").onclick = async () => {
-    const savest = $("#savest"), dest = $("#dest").value;
-    $("#save").disabled = true;
-    try {
-      let id = dest;
+  const change = (method, body) => api(url, {method, body: body && JSON.stringify(body), headers: {"Content-Type": "application/json", "X-Edit-Key": key}});
+  moviesTab = buildGraph(a.movies).nodes.size ? "map" : "cards";
+  const render = () => {
+    const link = `${location.origin}/a/${id}`;
+    view.innerHTML = `<p><a href="/#/board">← Episodios</a></p>
+      <div class="card">
+        <h2 style="margin-bottom:2px">${esc(a.episode)}</h2>
+        <p class="mute" style="margin:0">${[a.podcast, fmtDay(a.episode_date), plural(a.movies.filter(m => m.matched !== false).length, "película")].filter(Boolean).map(esc).join(" · ")}</p>
+        <p style="margin:10px 0 0">Analizado por <b>${esc(byWhom(a))}</b> el ${esc(fmtTime(a.created_at))}</p>
+        ${a.warning ? `<p class="small err">${esc(a.warning)}</p>` : ""}
+        <div class="toolbar"><input type="text" id="link" readonly value="${esc(link)}" aria-label="Enlace para compartir"><button id="copy">Copiar enlace</button></div>
+        <div class="toolbar">
+          <button class="alt" id="csv">CSV para Letterboxd</button><button class="alt" id="txt">Transcripción</button>
+          <span id="st" class="small mute" role="status"></span>
+        </div>
+        <details><summary>Configuración</summary><dl>${CONFIG_ROWS.map(([k, f]) => [k, f(a.config)]).filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
+        <details><summary>Guardar en una lista</summary><div class="row" style="margin-top:8px">
+          <select id="dest" aria-label="Lista"><option value="">➕ Nueva lista</option>${lists.map(l => `<option value="${esc(l.id)}">Añadir a «${esc(l.name)}» (${l.count})</option>`).join("")}</select>
+          <input type="text" id="lname" maxlength="120" value="${esc(a.episode)}" aria-label="Nombre de la lista">
+          <button class="alt" id="save">Guardar lista</button></div></details>
+        ${key ? `<details><summary>Editar o borrar</summary><form id="about">
+          <div class="form2"><label>Podcast<input type="text" name="podcast" maxlength="120" value="${esc(a.podcast)}"></label>
+          <label>Episodio<input type="text" name="episode" maxlength="120" required value="${esc(a.episode)}"></label>
+          <label>Analizado por<input type="text" name="analyzed_by" maxlength="120" value="${esc(a.analyzed_by)}"></label></div>
+          <p class="row"><button class="alt">Guardar cambios</button><button type="button" class="danger" id="del">Borrar análisis</button></p>
+          <p class="small">Solo se puede desde este navegador, que es el que hizo el análisis.</p></form></details>` : ""}
+      </div><div id="movies"></div>`;
+    const st = $("#st"), say = (text, cls = "mute") => { st.className = `small ${cls}`; st.textContent = text; };
+    const attempt = f => async ev => { ev?.preventDefault(); try { await f(ev); } catch (e) { say(e.message, "err"); } };
+    mountMovies($("#movies"), a.movies, key && (async (movies, names) => {
+      try {
+        const patch = {movies};
+        if (names) { // the labels of the transcript too
+          const {transcript} = await api(`${url}/transcript`);
+          patch.transcript = transcript.replace(/^(\[[\d:]+\] )([^:\n]{1,40})(?=: )/gm, (all, stamp, who) => Object.hasOwn(names, who) ? stamp + names[who] : all);
+        }
+        await change("PUT", patch); a.movies = movies; render();
+      } catch (e) { say(e.message, "err"); return false; }
+    }), !!key);
+    $("#copy").onclick = async () => {
+      $("#link").select();
+      try { await navigator.clipboard.writeText(link); say("Enlace copiado"); } catch { say("Copia el enlace seleccionado"); }
+    };
+    $("#csv").onclick = () => download(`${slug(a.episode)}.csv`, csvFor(a.movies));
+    $("#txt").onclick = attempt(async () => download(`${slug(a.episode)}.txt`, (await api(`${url}/transcript`)).transcript, "text/plain"));
+    $("#dest").onchange = () => $("#lname").hidden = !!$("#dest").value;
+    $("#save").onclick = attempt(async () => {
+      let dest = $("#dest").value;
       if (dest) {
         const cur = await api(`/api/lists/${dest}`);
-        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: mergeMovies(cur.movies, r.movies)})});
-      } else {
-        id = (await api("/api/lists", {method: "POST", body: JSON.stringify({name: $("#lname").value.trim() || r.name, source: r.name, movies: r.movies})})).id;
-      }
-      location.hash = `#/lists/${id}`;
-    } catch (e) { savest.className = "err"; savest.textContent = e.message; $("#save").disabled = false; }
+        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: mergeMovies(cur.movies, a.movies)})});
+      } else dest = (await api("/api/lists", {method: "POST", body: JSON.stringify({name: $("#lname").value.trim() || a.episode, source: a.episode, movies: a.movies})})).id;
+      location.href = `/#/lists/${dest}`;
+    });
+    if (!key) return;
+    $("#about").onsubmit = attempt(async ev => {
+      const data = Object.fromEntries(new FormData(ev.target));
+      await change("PUT", data); Object.assign(a, data); render(); $("#st").textContent = "Guardado";
+    });
+    $("#del").onclick = attempt(async () => {
+      const b = $("#del");
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
+      await change("DELETE"); location.href = "/#/board";
+    });
   };
+  render();
+}
+
+// The map without labels, as a thumbnail.
+function miniMap(movies) {
+  const {nodes, edges} = buildGraph(movies);
+  if (!nodes.size) return `<p>Sin relaciones entre sus películas</p>`;
+  layout(nodes, edges, 1.5);
+  const P = [...nodes.values()], pad = 44, xs = P.map(p => p.x), ys = P.map(p => p.y);
+  const x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
+  const line = e => { const a = nodes.get(e.a), b = nodes.get(e.b); return `<path d="M${a.x.toFixed()} ${a.y.toFixed()}L${b.x.toFixed()} ${b.y.toFixed()}" stroke="${e.type === "film" ? "#e8eef6" : e.type === "theme" ? "#00a888" : "#d28e05"}" stroke-width="2.5" opacity=".6"/>`; };
+  const dot = p => {
+    const at = `transform="translate(${p.x.toFixed()} ${p.y.toFixed()})"`;
+    if (p.type !== "film") return `<circle ${at} r="8" fill="${p.type === "theme" ? "#00a888" : "#d28e05"}"/>`;
+    const poster = safeUrl(p.movie.poster_url), v = p.movie.sentiment;
+    return `<g ${at}><circle r="30" fill="#1b2738"/>${poster ? `<image href="${esc(poster)}" x="-28" y="-34" width="56" height="84" preserveAspectRatio="xMidYMin slice" style="clip-path:circle(28px at 28px 34px)"/>` : ""}
+      <circle r="30" fill="none" stroke-width="5" style="stroke:${typeof v === "number" ? ringColor(v) : "var(--mid)"}"/></g>`;
+  };
+  return `<svg viewBox="${x0} ${y0} ${Math.max(...xs) + pad - x0} ${Math.max(...ys) + pad - y0}" aria-hidden="true">${edges.map(line).join("")}${P.map(dot).join("")}</svg>`;
+}
+
+// [{podcast, episodes: [[analysis, …], …]}]: newest first, and the ones without a podcast at the end.
+function groupAnalyses(analyses) {
+  const shows = new Map();
+  for (const a of analyses) {
+    const k = sameText(a.podcast), e = sameText(a.episode);
+    if (!shows.has(k)) shows.set(k, {podcast: a.podcast, episodes: new Map()});
+    const eps = shows.get(k).episodes;
+    eps.set(e, [...(eps.get(e) || []), a]);
+  }
+  const when = as => as.find(a => a.episode_date)?.episode_date || as[0].created_at.slice(0, 10);
+  return [...shows].sort(([a], [b]) => !a - !b).map(([, s]) => ({podcast: s.podcast, episodes: [...s.episodes.values()].sort((a, b) => when(b).localeCompare(when(a)))}));
+}
+
+async function showBoard() {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  let shows;
+  try { shows = groupAnalyses((await api("/api/analyses")).analyses); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (location.hash !== "#/board") return; // user navigated away
+  if (!shows.length) { view.innerHTML = `<div class="card"><p>Todavía no hay episodios analizados. Cada análisis que termine aparecerá aquí.</p><a class="btn" href="/#/">Analizar un podcast</a></div>`; return; }
+  const row = a => `<li><a href="/a/${esc(a.id)}">${esc(byWhom(a))}</a> <span class="mute">· ${esc(fmtDate(a.created_at))}</span><br>
+    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? `Whisper ${a.config.whisper_model}` : SOURCES.text, (a.config.speakers || []).length && "nombres indicados"].filter(Boolean).map(esc).join(" · ")}</span></li>`;
+  view.innerHTML = shows.map(s => `<section class="show"><h2>${esc(s.podcast || "Sin podcast indicado")}<span class="small mute" style="font-weight:400">${plural(s.episodes.length, "episodio")}</span></h2>
+    <div class="board">${s.episodes.map(as => `<article class="ep"><a class="mini" href="/a/${esc(as[0].id)}" data-mini="${esc(as[0].id)}" aria-label="Ver el mapa de ${esc(as[0].episode)}"></a>
+      <div class="in"><h3>${esc(as[0].episode)}</h3>${as.some(a => a.episode_date) ? `<span class="small mute">Publicado el ${esc(fmtDay(as.find(a => a.episode_date).episode_date))}</span>` : ""}
+      <ul>${as.map(row).join("")}</ul>${as.length > 1 ? `<a class="btn alt" style="margin-top:12px" href="/#/compare/${esc(as[0].id)}/${esc(as[1].id)}">Comparar los ${as.length} análisis</a>` : ""}</div></article>`).join("")}</div></section>`).join("");
+  // Each thumbnail needs the whole analysis, so it is only loaded when it is about to be seen.
+  const seen = new IntersectionObserver(items => items.filter(i => i.isIntersecting).forEach(async ({target}) => {
+    seen.unobserve(target);
+    try { target.innerHTML = miniMap((await api(`/api/analyses/${target.dataset.mini}`)).movies); }
+    catch { target.innerHTML = `<p>No se pudo cargar el mapa</p>`; }
+  }), {rootMargin: "300px"});
+  view.querySelectorAll("[data-mini]").forEach(el => seen.observe(el));
+}
+
+async function showCompare(idA, idB) {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  let a, b, all;
+  try { [a, b, {analyses: all}] = await Promise.all([api(`/api/analyses/${idA}`), api(`/api/analyses/${idB}`), api("/api/analyses")]); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p><a href="/#/board">← Episodios</a>`; return; }
+  const same = x => sameText(x.podcast) === sameText(a.podcast) && sameText(x.episode) === sameText(a.episode);
+  const options = all.filter(x => same(x) || x.id === b.id);
+  const pick = (id, chosen, label) => `<select id="${id}" aria-label="${label}">${options.map(x => `<option value="${esc(x.id)}" ${x.id === chosen.id ? "selected" : ""}>${esc(byWhom(x))} · ${esc(fmtTime(x.created_at))}</option>`).join("")}</select>`;
+  const found = x => new Map(x.movies.filter(m => m.matched !== false).map(m => [m.tmdb_id || m.title, m]));
+  const A = found(a), B = found(b), ids = [...new Set([...A.keys(), ...B.keys()])];
+  const both = ids.filter(i => A.has(i) && B.has(i)), onlyA = ids.filter(i => !B.has(i)), onlyB = ids.filter(i => !A.has(i));
+  const opinion = m => !m ? `<span class="mute">No la encontró</span>` : typeof m.sentiment === "number" ? `${signed(clampScore(m.sentiment))} · ${sentimentLabel(clampScore(m.sentiment))}${gauge(clampScore(m.sentiment))}` : `<span class="mute">Sin opinión</span>`;
+  const graph = x => { const g = buildGraph(x.movies); return `${plural([...g.nodes.values()].filter(n => n.type === "theme").length, "tema")} en común, ${plural(g.edges.filter(e => e.type === "film").length, "relación directa", "relaciones directas")}`; };
+  const facts = [["Películas", x => String(found(x).size)], ["Mapa", graph], ["Quiénes hablan", x => speakersOf(x.movies).join(", ")], ...CONFIG_ROWS.map(([k, f]) => [k, x => f(x.config)])]
+    .map(([k, f]) => [k, f(a) || "—", f(b) || "—"]);
+  const table = (rows, first) => `<table class="cmp"><thead><tr><th scope="col">${first}</th><th scope="col">${esc(byWhom(a))}${byWhom(a) === byWhom(b) ? " (1)" : ""}</th><th scope="col">${esc(byWhom(b))}${byWhom(a) === byWhom(b) ? " (2)" : ""}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const titles = ids => [...ids].map(i => `<tr><th scope="row" style="color:var(--fg)">${esc((A.get(i) || B.get(i)).title)}</th><td>${opinion(A.get(i))}</td><td>${opinion(B.get(i))}</td></tr>`).join("");
+  view.innerHTML = `<p><a href="/#/board">← Episodios</a></p>
+    <div class="card"><h2 style="margin-bottom:2px">${esc(a.episode)}</h2><p class="mute" style="margin:0 0 12px">${esc(a.podcast)}</p>
+      <div class="row">${pick("cmpa", a, "Primer análisis")}${pick("cmpb", b, "Segundo análisis")}</div>
+      <p>Coinciden en <b>${plural(both.length, "película")}</b>. ${onlyA.length || onlyB.length ? `Solo en el primero: <b>${onlyA.length}</b>. Solo en el segundo: <b>${onlyB.length}</b>.` : "Encontraron las mismas."}</p>
+      <p class="row"><a class="btn alt" href="/a/${esc(a.id)}">Ver el primero</a><a class="btn alt" href="/a/${esc(b.id)}">Ver el segundo</a></p></div>
+    <div class="card"><h2>Configuración y resultado</h2>${table(facts.map(([k, x, y]) => `<tr ${x !== y ? `class="diff"` : ""}><th scope="row">${k}</th><td>${esc(x)}</td><td>${esc(y)}</td></tr>`).join(""), "En negrita, lo distinto")}</div>
+    <div class="card"><h2>Películas y opinión</h2>${table(titles([...onlyA, ...onlyB, ...both]), "Película")}</div>`;
+  $("#cmpa").onchange = $("#cmpb").onchange = () => { location.hash = `#/compare/${$("#cmpa").value}/${$("#cmpb").value}`; };
 }
 
 async function showLists(errors = []) {
@@ -1049,9 +1218,13 @@ async function showList(id) {
 
 function route() {
   const h = location.hash.replace(/^#/, "") || "/";
-  const m = h.match(/^\/lists\/([\w-]+)$/);
-  $("#nav-new").classList.toggle("on", !h.startsWith("/lists"));
-  $("#nav-lists").classList.toggle("on", h.startsWith("/lists"));
+  const m = h.match(/^\/lists\/([\w-]+)$/), c = h.match(/^\/compare\/([\w-]+)\/([\w-]+)$/);
+  const shared = location.pathname.match(/^\/a\/([\w-]+)\/?$/); // the shareable link of an analysis
+  const tab = shared || c || h === "/board" ? "board" : h.startsWith("/lists") ? "lists" : "new";
+  for (const t of ["new", "board", "lists"]) $(`#nav-${t}`).classList.toggle("on", t === tab);
+  if (shared) return showAnalysis(shared[1]);
+  if (c) return showCompare(c[1], c[2]);
+  if (h === "/board") return showBoard();
   if (m) return showList(m[1]);
   if (h === "/lists") return showLists();
   return showNew();

@@ -15,6 +15,7 @@ Env vars: ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import csv
 import json
 import os
@@ -135,6 +136,8 @@ EXTRACT_SCHEMA = _schema(movies=_array(_schema(
     title_original=_nullable(STR), title_mentioned=STR, year=_nullable(INT), context=STR,
     quotes=_array(STR), opinions=_array(_schema(speaker=_nullable(STR), sentiment=NUM, says=STR)))))
 NAMES_SCHEMA = _schema(voices=_array(_schema(voice=INT, name=_nullable(STR))))
+# Changes whenever a prompt does, so saved analyses can tell which wording produced them.
+PROMPTS_VERSION = hashlib.sha256((NAMES_PROMPT + EXTRACT_PROMPT + RELATE_PROMPT).encode()).hexdigest()[:6]
 LINK_KINDS = ("podcast", "influence", "saga")
 RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
@@ -842,7 +845,7 @@ def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda
         except Exception as e:  # "Voz 1" is still right, and can be renamed in the page
             print(f"name_voices: {type(e).__name__}: {e}", file=sys.stderr)
             warn("No se pudo averiguar el nombre de cada voz.")
-        (out / "transcript.txt").write_text(transcript, encoding="utf-8")
+    (out / "transcript.txt").write_text(transcript, encoding="utf-8")
     items = extract_movies(transcript, progress, llm)
     movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress)
     progress("Buscando relaciones entre las películas…")

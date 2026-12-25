@@ -463,6 +463,60 @@ class AppTest(unittest.TestCase):
             self.assertEqual(r.status_code, 400, body)
             self.assertTrue(r.get_json()["error"])
 
+    # ---- saved analyses
+    def analyze(self, **form):
+        job = self.client.post("/api/jobs", data={"file": (io.BytesIO(f"hola {form}".encode()), "ep.mp3"), **form},
+                               content_type="multipart/form-data").get_json()
+        for _ in range(100):
+            s = self.client.get(f"/api/jobs/{job['id']}").get_json()
+            if s["state"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual(s["state"], "done", s)
+        return job["id"], {"X-Edit-Key": job["edit_key"]}
+
+    def test_finished_jobs_are_saved_as_analyses(self):
+        id_, _ = self.analyze(podcast=" Cine  al fondo ", episode_name="Nolan", episode_date="2026-12-01", analyzed_by="Mati",
+                              speakers="Fio, Calo", model="small", anthropic_api_key="sk-ant-SECRET", tmdb_api_key="SECRET")
+        a = self.client.get(f"/api/analyses/{id_}").get_json()
+        self.assertEqual([a[k] for k in ("podcast", "episode", "episode_date", "analyzed_by", "movie_count")],
+                         ["Cine al fondo", "Nolan", "2026-12-01", "Mati", 1])
+        self.assertEqual({k: a["config"][k] for k in ("source", "whisper_model", "speakers", "minutes", "reused")},
+                         {"source": "file", "whisper_model": "small", "speakers": ["Fio", "Calo"], "minutes": 1, "reused": False})
+        self.assertEqual(a["movies"][0]["tmdb_id"], 129)
+        listed = next(x for x in self.client.get("/api/analyses").get_json()["analyses"] if x["id"] == id_)
+        self.assertNotIn("movies", listed)
+        self.assertIn("Chihiro", self.client.get(f"/api/analyses/{id_}/transcript").get_json()["transcript"])
+        row = self.client.get(f"/internal/analyses/{id_}")
+        self.assertEqual(set(row.get_json()), set(web.ANALYSIS_COLUMNS))  # what the Worker copies
+        self.assertNotIn(b"SECRET", row.data)
+
+    def test_only_the_author_changes_an_analysis(self):
+        id_, key = self.analyze(episode_date="ayer")
+        url = f"/api/analyses/{id_}"
+        self.assertEqual(self.client.get(url).get_json()["episode_date"], "")
+        self.assertNotIn("edit_hash", self.client.get(url).get_json())
+        for headers in ({}, {"X-Edit-Key": "x"}):
+            self.assertEqual(self.client.put(url, json={"podcast": "x"}, headers=headers).status_code, 403)
+            self.assertEqual(self.client.delete(url, headers=headers).status_code, 403)
+        for bad in ({}, [], {"episode": " "}, {"podcast": "x" * 121}, {"movies": "x"}, {"transcript": 1}, {"edit_hash": "x"}):
+            self.assertEqual(self.client.put(url, json=bad, headers=key).status_code, 400, bad)
+        self.assertEqual(self.client.put(url, json={"podcast": "P", "movies": [], "transcript": "t"}, headers=key).status_code, 200)
+        a = self.client.get(url).get_json()
+        self.assertEqual((a["podcast"], a["episode"], a["movies"], a["movie_count"]), ("P", "ep", [], 0))
+        self.assertEqual(self.client.delete(url, headers=key).status_code, 200)
+        self.assertEqual([self.client.get(u).status_code for u in (url, url + "/transcript", f"/a/{id_}")], [404] * 3)
+        self.assertEqual(self.client.delete(url, headers=key).status_code, 404)
+
+    def test_shared_link_has_a_preview(self):
+        id_, _ = self.analyze(episode_name='<b>"Nolan"', podcast="P")
+        page = self.client.get(f"/a/{id_}").data.decode()
+        self.assertIn('<meta property="og:title" content="&lt;b&gt;&quot;Nolan&quot; · P">', page)
+        self.assertIn('property="og:image" content="https://image.tmdb.org/', page)
+        self.assertNotIn(web.PAGE_TITLE, page)
+        self.assertIn(web.PAGE_TITLE, self.client.get("/").data.decode())
+        self.assertIn(web.PAGE_TITLE, (Path(web.HERE) / "worker/index.ts").read_text())  # both replace the same text
+
 
 if __name__ == "__main__":
     unittest.main()
