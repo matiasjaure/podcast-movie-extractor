@@ -13,6 +13,7 @@ import urllib.error
 from contextlib import contextmanager
 import os
 import sqlite3
+import sys
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -156,6 +157,36 @@ def form_keys() -> tuple[dict, str | None]:
 def check_keys_route():
     _, err = form_keys()
     return (jsonify(error=err), 400) if err else jsonify(ok=True)
+
+
+def tmdb_route(ask):
+    """Answers with ask(tmdb, body). The key comes from the body when the server has none."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="JSON inválido"), 400
+    key = str(body.get("tmdb_api_key") or "").strip() or os.environ.get("TMDB_API_KEY")
+    if not key:
+        return jsonify(error="Falta la clave de TMDB"), 400
+    try:
+        return jsonify(ask(pm.Tmdb(key), body))
+    except urllib.error.HTTPError as e:
+        return jsonify(error=friendly_error(e)), 400
+    except (OSError, ValueError) as e:
+        print(f"tmdb: {type(e).__name__}: {e}", file=sys.stderr)
+        return jsonify(error="No se pudo consultar TMDB. Inténtalo de nuevo."), 502
+
+
+@app.post("/api/tmdb/search")
+def tmdb_search():
+    def ask(tmdb, body):
+        query = str(body.get("query") or "").strip()[:200]
+        return {"results": tmdb.lookup(query) if query else []}
+    return tmdb_route(ask)
+
+
+@app.post("/api/tmdb/movie")
+def tmdb_movie():
+    return tmdb_route(lambda tmdb, body: pm.movie_from_tmdb(tmdb.details(int(body.get("tmdb_id") or 0))).to_dict())
 
 
 @app.post("/api/episodes")

@@ -635,6 +635,32 @@ class Tmdb:
                 return results[0]
         return None
 
+    def lookup(self, query: str) -> list[dict]:
+        """Candidates for a person to choose from. `query`: a title, optionally followed by its year,
+        or an IMDb / TMDB link or id."""
+        query = query.strip()
+        if m := re.search(r"themoviedb\.org/(?:[a-z-]+/)?movie/(\d+)", query):
+            try:
+                results = [self.get(f"/movie/{m[1]}", language="es-ES")]
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                results = []
+        elif m := re.search(r"\btt\d{6,}\b", query):
+            results = self.get(f"/find/{m[0]}", external_source="imdb_id", language="es-ES").get("movie_results", [])
+        else:
+            params = {"language": "es-ES", "include_adult": "false"}
+            results = []
+            # "Dune 1984" is a title and a year, but "Blade Runner 2049" is only a title: try both.
+            if m := re.fullmatch(r"(.+?)[\s,(]+((?:18|19|20)\d\d)\)?", query):
+                results = self.get("/search/movie", query=m[1], year=m[2], **params).get("results", [])[:8]
+            results = results + self.get("/search/movie", query=query, **params).get("results", [])
+        return [{"tmdb_id": r["id"], "title": r.get("title") or r.get("original_title") or "",
+                 "original_title": r.get("original_title") or "", "year": (r.get("release_date") or "")[:4],
+                 "overview": r.get("overview") or "",
+                 "poster_url": f"{IMG}/w92{r['poster_path']}" if r.get("poster_path") else ""}
+                for r in {r["id"]: r for r in results}.values()][:20]
+
     def details(self, tmdb_id: int) -> dict:
         """Full movie record (Spanish where available) with credits, IMDb id and trailers."""
         return self.get(f"/movie/{tmdb_id}", language="es-ES", include_video_language="es,en,null",
@@ -710,6 +736,7 @@ class Movie:
     sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
     relations: list[dict] = field(default_factory=list)  # {to: tmdb_id, kind: LINK_KINDS, why}
+    order: int = 0  # position in which it was first named, for mentions without a time
 
     @property
     def imdb_url(self):
@@ -735,6 +762,7 @@ def resolve(items: list[dict], tmdb: Tmdb, progress=lambda msg: None) -> list[Mo
     by_id: dict[int, Movie] = {}
 
     def add_opinion(movie: Movie, it: dict):
+        movie.order = movie.order or n
         movie.mentions = it.get("mentions") or []
         movie.opinions = it.get("opinions") or []
         movie.sentiment = overall(movie.opinions)

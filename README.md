@@ -82,6 +82,12 @@ The app listens on `$PORT`; health check: `/healthz`.
 > ⚠️ The site has no login. If it is public and an LLM key is set on the server, anyone with the URL can spend your
 > credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
 
+## Fixing and exploring the results
+- **No es esta película** / **Identificar** on a card searches TMDB by title, title + year, or an IMDb / TMDB link. What the
+  podcast said about the movie is kept. If the right movie already had a card, both are joined.
+- **Orden**: as named in the podcast, title, year, opinion or TMDB rating. The Letterboxd CSV uses the same order.
+- **Mapa de relaciones**: drag to move, pinch or Ctrl + wheel to zoom, **Pantalla completa** to explore it.
+
 ## Saved lists
 | Where it runs | Storage |
 |---|---|
