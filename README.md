@@ -4,6 +4,11 @@ Website that takes a Spanish podcast (**.mp3**, .m4a, .wav…), transcribes it, 
 (Spanish or English titles) and shows each one with poster, synopsis, director, writers, cast, genres, runtime,
 TMDB rating, trailer and **IMDb** / **Letterboxd** / TMDB links.
 
+Each movie also shows **what the podcast says about it**: context, verbatim quotes with their minute, and a −1…+1 gauge of
+the speakers' opinion. The **relationship map** links the movies through shared themes, shared people and direct relations
+(compared in the episode, influence, saga). Themes and relations come from Claude; shared people come from the TMDB credits,
+so lists saved by older versions still get a (simpler) map.
+
 Results can be **saved as named lists** ("Mis listas"), reopened later, renamed, merged (add a new episode's movies to an
 existing list, without duplicates), edited (remove movies) and exported as a CSV you can import into Letterboxd.
 

@@ -1,5 +1,6 @@
 """Smoke tests with the slow/paid steps stubbed out. Run: python -m unittest"""
 import io
+import json
 import os
 import sys
 import time
@@ -14,7 +15,7 @@ os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfi
 import app as web  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
-EXTRACT = pm.extract_movies  # the real one, before tests stub it
+EXTRACT, RELATE = pm.extract_movies, pm.relate_movies  # the real ones, before tests stub them
 
 
 DETAILS = {
@@ -47,14 +48,66 @@ class AppTest(unittest.TestCase):
         pm.transcribe = lambda audio, model, progress=None: "hablamos de Chihiro"
         pm.extract_movies = lambda t, progress=None, api_key=None: [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
+        pm.relate_movies = lambda movies, transcript, api_key=None: None
         pm.Tmdb = FakeTmdb
         pm.check_anthropic_key = lambda key=None: None
         pm.check_tmdb_key = lambda key: None
         self.client = web.app.test_client()
 
-    def test_parse_json_array(self):
-        self.assertEqual(pm.parse_json_array('ok [{"a": 1}] done'), [{"a": 1}])
-        self.assertEqual(pm.parse_json_array("no json"), [])
+    def claude(self, *answers, stop="end_turn"):
+        """Replaces the Anthropic client; returns the list of calls it receives."""
+        import anthropic
+        from types import SimpleNamespace as NS
+        calls, queue, real = [], list(answers), anthropic.Anthropic
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.messages = self
+
+            def create(self, **kw):
+                calls.append(kw)
+                return NS(stop_reason=stop, content=[NS(type="text", text=json.dumps(queue.pop(0)))])
+
+        anthropic.Anthropic = FakeClient
+        self.addCleanup(setattr, anthropic, "Anthropic", real)
+        return calls
+
+    def test_quotes_come_from_the_transcript(self):
+        f = pm.QuoteFinder("[0:00:05] Hola a todos\n[0:12:34] la verdad, Coco me hizo\n[0:12:40] llorar muchísimo ayer")
+        self.assertEqual(f.find("Coco me hizo llorar muchisimo"), None)  # only 4 words in a row match
+        self.assertEqual(f.find("La verdad Coco me hizo LLORAR un montón"),
+                         {"time": "0:12:34", "quote": "la verdad, Coco me hizo llorar muchísimo ayer"})
+        self.assertIsNone(f.find("una frase que nadie dijo jamás en el programa"))
+        self.assertEqual(pm.QuoteFinder("uno dos tres cuatro cinco").find("uno dos tres cuatro cinco")["time"], "")
+        self.assertEqual(pm.timestamp(3725.9), "1:02:05")
+
+    def test_relate_movies(self):
+        movies = [pm.Movie("A", tmdb_id=1), pm.Movie("B", tmdb_id=2), pm.Movie("?", matched=False)]
+        self.claude({"themes": [{"name": "duelo", "movies": [1, 2, 9], "why": "w"},
+                                {"name": "solo", "movies": [1, 3], "why": "w"}],  # 3 isn't a matched movie
+                     "links": [{"a": 1, "b": 2, "kind": "podcast", "why": "x"},
+                               {"a": 2, "b": 1, "kind": "podcast", "why": "repetida"},
+                               {"a": 1, "b": 1, "kind": "saga", "why": "x"}, {"a": 1, "b": 7, "kind": "saga", "why": "x"}]})
+        RELATE(movies, "t")
+        self.assertEqual([m.themes for m in movies], [[{"name": "duelo", "why": "w"}]] * 2 + [[]])
+        self.assertEqual([m.relations for m in movies], [[{"to": 2, "kind": "podcast", "why": "x"}], [], []])
+
+    def test_relations_failure_keeps_the_movies(self):
+        def boom(*a):
+            raise RuntimeError("x")
+        pm.relate_movies = boom
+        warnings = []
+        src = Path(tempfile.mkdtemp()) / "t.txt"
+        src.write_text("hola")
+        movies = pm.run_pipeline(src, src.parent / "out", warn=warnings.append)
+        self.assertEqual((len(movies), len(warnings)), (1, 1))
+
+    def test_same_movie_under_two_names_is_merged(self):
+        item = {"title_mentioned": "Chihiro", "context": "c", "sentiment": None, "mentions": [{"time": "", "quote": "a"}]}
+        other = item | {"title_mentioned": "El viaje", "sentiment": 0.8, "sentiment_reason": "r",
+                        "mentions": [{"time": "", "quote": "b"}]}
+        (m,) = pm.resolve([item, other], FakeTmdb(""))
+        self.assertEqual((m.sentiment, m.sentiment_reason, len(m.mentions)), (0.8, "r", 2))
 
     def test_mp3_upload_end_to_end(self):
         self.assertEqual(self.client.get("/").status_code, 200)
@@ -106,31 +159,18 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.client.put("/api/lists/missing", json={"name": "x"}).status_code, 404)
 
     def test_extract_uses_haiku_and_reports_truncation(self):
-        import anthropic
-        from types import SimpleNamespace as NS
-        calls = []
-
-        class FakeClient:
-            def __init__(self, api_key=None):
-                self.messages = self
-
-            def create(self, **kw):
-                calls.append(kw)
-                text = '[{"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c"}]'
-                return NS(stop_reason=self.stop, content=[NS(type="text", text=text)])
-
-        real_extract, real_client = EXTRACT, anthropic.Anthropic
-        anthropic.Anthropic = FakeClient
-        try:
-            FakeClient.stop = "end_turn"
-            self.assertEqual(real_extract("hablamos de Coco")[0]["title_original"], "Coco")
-            self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
-            self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
-            FakeClient.stop = "max_tokens"
-            with self.assertRaisesRegex(RuntimeError, "se cortó"):
-                real_extract("hablamos de Coco")
-        finally:
-            anthropic.Anthropic = real_client
+        coco = {"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c",
+                "quotes": ["ayer hablamos de Coco y lloramos", "esto no se dijo nunca en el podcast"],
+                "sentiment": 3, "sentiment_reason": "r"}
+        calls = self.claude({"movies": [coco]})
+        (m,) = EXTRACT("[0:00:01] ayer hablamos de Coco y lloramos")
+        self.assertEqual((m["title_original"], m["sentiment"]), ("Coco", 1))
+        self.assertEqual(m["mentions"], [{"time": "0:00:01", "quote": "ayer hablamos de Coco y lloramos"}])
+        self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
+        self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
+        self.claude({"movies": []}, stop="max_tokens")
+        with self.assertRaisesRegex(RuntimeError, "se cortó"):
+            EXTRACT("hablamos de Coco")
 
     def test_rejects_swapped_keys(self):
         for ak, tk in (("eyJhbGciOi.tmdb", "x"), ("sk-ant-api03-x", "sk-ant-api03-abc")):

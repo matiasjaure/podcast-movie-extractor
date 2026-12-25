@@ -70,7 +70,8 @@ def worker(job_id: str, source: Path, model: str, keys: dict, cached: Path):
         with run_lock:
             if cached.exists():
                 shutil.copy(cached, out / "transcript.txt")  # run_pipeline reuses it
-            movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m), **keys)
+            movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m),
+                                     warn=lambda m: job.update(warning=m), **keys)
         job.update(state="done", status="Listo", movies=[m.to_dict() for m in movies])
     except Exception as e:  # surface any failure in the UI
         job.update(state="error", status=friendly_error(e))
