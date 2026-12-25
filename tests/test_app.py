@@ -112,11 +112,14 @@ class AppTest(unittest.TestCase):
         movies = [pm.Movie("A", tmdb_id=1), pm.Movie("B", tmdb_id=2), pm.Movie("?", matched=False)]
         self.claude({"themes": [{"name": "duelo", "movies": [1, 2, 9], "why": "w"},
                                 {"name": "solo", "movies": [1, 3], "why": "w"}],  # 3 isn't a matched movie
+                     "tags": [{"name": " top  de Fio", "movies": [2, 1, 8]}, {"name": "Top de fio", "movies": [1, 2]},
+                              {"name": "sola", "movies": [1]}],
                      "links": [{"a": 1, "b": 2, "kind": "podcast", "why": "x"},
                                {"a": 2, "b": 1, "kind": "podcast", "why": "repetida"},
                                {"a": 1, "b": 1, "kind": "saga", "why": "x"}, {"a": 1, "b": 7, "kind": "saga", "why": "x"}]})
         RELATE(movies, "t")
         self.assertEqual([m.themes for m in movies], [[{"name": "duelo", "why": "w"}]] * 2 + [[]])
+        self.assertEqual([m.tags for m in movies], [["top de Fio"], ["top de Fio"], []])
         self.assertEqual([m.relations for m in movies], [[{"to": 2, "kind": "podcast", "why": "x"}], [], []])
 
     def test_relations_failure_keeps_the_movies(self):
@@ -416,8 +419,8 @@ class AppTest(unittest.TestCase):
         for bad in ({"year": "2017"}, {"quotes": "q"}, {"title_mentioned": None}, {"opinions": [{"speaker": "Fio"}]}):
             self.assertFalse(pm._follows({"movies": [movie | bad]}, pm.EXTRACT_SCHEMA), bad)
         link = {"a": 1, "b": 2, "kind": "saga", "why": "w"}
-        self.assertTrue(pm._follows({"themes": [], "links": [link]}, pm.RELATE_SCHEMA))
-        self.assertFalse(pm._follows({"themes": [], "links": [link | {"kind": "otro"}]}, pm.RELATE_SCHEMA))
+        self.assertTrue(pm._follows({"themes": [], "tags": [], "links": [link]}, pm.RELATE_SCHEMA))
+        self.assertFalse(pm._follows({"themes": [], "tags": [], "links": [link | {"kind": "otro"}]}, pm.RELATE_SCHEMA))
 
     def test_prices_change_with_date_length_and_hour(self):
         def cost(model, tokens, *when):

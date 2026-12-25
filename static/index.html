@@ -68,6 +68,19 @@ summary{cursor:pointer}
 .senti-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
 .who{display:grid;grid-template-columns:minmax(52px,auto) 1fr auto;gap:0 10px;align-items:center;margin-top:8px;font-size:13px}
 .who .says{grid-column:2/-1;color:var(--mute)}
+.tagbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
+.tagbar button{background:var(--card);color:var(--fg);border-radius:999px;padding:4px 12px;font-size:13px;font-weight:400}
+.tagbar button span{color:var(--mute)}
+.tagbar button[aria-pressed=true],.tagbar button[aria-pressed=true] span{background:var(--fg);color:var(--bg)}
+.tagbar .edit{background:none;border:1px dashed var(--mute)}
+.tagbar label{margin:0 0 0 auto;display:flex;gap:6px;align-items:center;cursor:pointer}
+.tags button{background:none;color:inherit;padding:0;font-size:12px;font-weight:400}
+.tags .chip button+button{margin-left:6px;color:var(--mute)}
+.tags .add{border:1px dashed var(--mute);border-radius:999px;padding:1px 10px;color:var(--mute)}
+.tags input{width:150px;padding:2px 10px;border-radius:999px;font-size:12px}
+.group{margin:22px 0 10px}
+.checks{max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+.checks label{display:flex;gap:8px;margin:0;padding:5px 0;color:var(--fg);font-size:14px;cursor:pointer}
 .voices{margin:0 0 12px}
 .voices .row{margin-top:8px}
 .voices input{flex:0 1 150px;min-width:110px}
@@ -343,6 +356,7 @@ function renameSpeakers(movies, names) {
   return movies.map(m => ({...m, context: text(m.context),
     ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker), ...(q.before && {before: turns(q.before)}), ...(q.after && {after: turns(q.after)})}))}),
     ...(m.opinions && {opinions: mergeOpinions(m.opinions.map(o => ({...o, speaker: who(o.speaker), says: text(o.says)})))}),
+    ...(m.tags && {tags: [...new Set(m.tags.map(text))]}),
     ...(m.themes && {themes: m.themes.map(t => ({...t, why: text(t.why)}))}),
     ...(m.relations && {relations: m.relations.map(l => ({...l, why: text(l.why)}))})}));
 }
@@ -367,6 +381,7 @@ function mergeMovies(current, added) {
     } else if (m.sentiment === undefined && n.sentiment !== undefined) m.sentiment = n.sentiment;
     m.mentions = union(m.mentions, n.mentions, q => q.quote);
     m.themes = union(m.themes, n.themes, t => t.name.toLowerCase());
+    m.tags = union(m.tags, n.tags, t => t);
     m.relations = union(m.relations, n.relations, l => `${l.to}|${l.kind}`);
   }
   return out;
@@ -653,7 +668,7 @@ const sorted = movies => [...movies].sort((a, b) => ORDERS[currentOrder()][1](a,
 
 // ---------- fixing a wrong movie by hand
 // What the podcast said stays; what describes the film is replaced. Influence and saga links were about the wrong film.
-const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "relations", "order"];
+const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "tags", "relations", "order"];
 function replaceMovie(movies, index, film) {
   const old = movies[index], twin = movies.findIndex((m, i) => i !== index && m.tmdb_id === film.tmdb_id);
   if (old.tmdb_id === film.tmdb_id) return movies;
@@ -672,7 +687,7 @@ function replaceMovie(movies, index, film) {
     context: [...new Set([a.context, b.context].filter(Boolean))].join(" "),
     mentions: union(a.mentions, b.mentions, q => q.quote).sort((p, q) => seconds(p.time || 0) - seconds(q.time || 0)),
     opinions, sentiment: opinions.length ? average(opinions.map(o => o.sentiment)) : scores.length ? average(scores) : a.sentiment ?? b.sentiment,
-    themes: union(a.themes, b.themes, t => t.name.toLowerCase()),
+    themes: union(a.themes, b.themes, t => t.name.toLowerCase()), tags: union(a.tags, b.tags, t => t),
     relations: union(a.relations, b.relations, l => `${l.to}|${l.kind}`),
     order: Math.min(a.order || Infinity, b.order || Infinity)};
   if (!Number.isFinite(both.order)) delete both.order;
@@ -741,13 +756,78 @@ function flashCard(id) {
   const card = document.getElementById(`movie-${id}`);
   if (card) { card.scrollIntoView({block: "center"}); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
 }
+// ---------- tags: subgroups of a list, suggested by the analysis and edited by hand
+const MAX_TAG = 40;
+let tagView = new Set(); // the tags the open list is filtered by; "" = without tags
+const hasTag = (m, tag) => tag ? (m.tags || []).includes(tag) : !(m.tags || []).length;
+const tagsOf = movies => [...new Set(movies.flatMap(m => m.tags || []))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
+const cleanTag = (name, known) => { // reuses the spelling of an existing tag
+  const tag = String(name).trim().replace(/\s+/g, " ").slice(0, MAX_TAG).trim();
+  return known.find(t => t.toLowerCase() === tag.toLowerCase()) || tag;
+};
+const withTags = (m, tags) => ({...m, tags: [...new Set(tags.filter(Boolean))]});
+function tagBarHtml(movies, editable) {
+  const tags = tagsOf(movies), untagged = movies.filter(m => hasTag(m, "")).length, one = tagView.size === 1 && [...tagView][0];
+  if (!tags.length && !editable) return "";
+  const pill = (tag, label, n) => `<button data-filter="${esc(tag)}" aria-pressed="${tagView.has(tag)}">${esc(label)} <span>${n}</span></button>`;
+  const themes = !tags.length && movies.some(m => m.themes?.length);
+  return `<div class="tagbar" role="group" aria-label="Filtrar por tag">
+    ${tags.length ? `<button data-all aria-pressed="${!tagView.size}">Todas <span>${movies.length}</span></button>${tags.map(t => pill(t, t, movies.filter(m => hasTag(m, t)).length)).join("")}${untagged ? pill("", "Sin tag", untagged) : ""}` : ""}
+    ${editable ? `${one ? `<button class="edit" data-edit-tag="${esc(one)}">Editar «${esc(one)}»</button>` : ""}<button class="edit" data-edit-tag="">+ Nuevo tag</button>` : ""}
+    ${editable && themes ? `<button class="edit" data-themes>Crear tags desde los temas</button>` : ""}
+    ${tags.length && moviesTab === "cards" ? `<label><input type="checkbox" class="grouped" ${stored("grouped") === "1" ? "checked" : ""}> Agrupar por tag</label>` : ""}</div>`;
+}
+const cardTags = (m, index, editable) => m.tags?.length || editable ? `<div class="chips tags">${(m.tags || []).map(t =>
+  `<span class="chip"><button data-filter="${esc(t)}" title="Ver las de este tag">${esc(t)}</button>${editable ? `<button data-untag="${index}" data-name="${esc(t)}" aria-label="Quitar el tag ${esc(t)}">×</button>` : ""}</span>`).join("")}${editable ? `<button class="add" data-add-tag="${index}">+ Tag</button>` : ""}</div>` : "";
+
+// Creates or edits a tag: its name and the movies that have it. onSave(movies) returns false when it couldn't be stored.
+function editTag(old, movies, onSave) {
+  const box = document.createElement("dialog");
+  box.className = "pick"; box.setAttribute("aria-label", old ? "Editar tag" : "Nuevo tag");
+  box.innerHTML = `<h2>${old ? "Editar tag" : "Nuevo tag"}</h2><form>
+    <input type="text" name="tag" maxlength="${MAX_TAG}" required autocomplete="off" aria-label="Nombre del tag" placeholder="Por ejemplo: para ver juntos" value="${esc(old)}">
+    <p class="small mute">Marca las películas que lo llevan:</p>
+    <div class="checks">${sorted(movies).map(m => { const i = movies.indexOf(m); return `<label><input type="checkbox" value="${i}" ${old && hasTag(m, old) ? "checked" : ""}> <span>${esc(m.title || m.mentioned_as)}${m.year ? ` <span class="mute">${esc(m.year)}</span>` : ""}</span></label>`; }).join("")}</div>
+    <p class="say small err" role="status"></p>
+    <p class="row"><button>Guardar</button>${old ? `<button type="button" class="danger" data-drop>Borrar tag</button>` : ""}<button type="button" class="alt" data-close>Cancelar</button></p></form>`;
+  document.body.append(box);
+  const leave = () => box.close(), say = text => { $(".say", box).textContent = text; };
+  addEventListener("hashchange", leave);
+  box.onclose = () => { removeEventListener("hashchange", leave); box.remove(); };
+  $("[data-close]", box).onclick = leave;
+  const store = async (tag, chosen) => {
+    const buttons = box.querySelectorAll("button"), before = tagView;
+    buttons.forEach(b => b.disabled = true);
+    const next = movies.map((m, i) => {
+      const rest = (m.tags || []).filter(t => t !== old && t !== tag);
+      return chosen.has(i) ? withTags(m, [...rest, tag]) : rest.length === (m.tags || []).length ? m : withTags(m, rest);
+    });
+    tagView = new Set(tag && old ? [tag] : []);
+    if (await onSave(next) !== false) return leave();
+    tagView = before; say("No se pudo guardar el cambio. Inténtalo de nuevo."); buttons.forEach(b => b.disabled = false);
+  };
+  $("form", box).onsubmit = ev => {
+    ev.preventDefault();
+    const known = tagsOf(movies).filter(t => t !== old), tag = cleanTag($("[name=tag]", box).value, known);
+    const chosen = new Set([...box.querySelectorAll(":checked")].map(c => Number(c.value)));
+    if (!tag) return say("Escribe un nombre");
+    if (!chosen.size) return say("Marca al menos una película");
+    if (known.includes(tag)) movies.forEach((m, i) => { if (hasTag(m, tag)) chosen.add(i); }); // joins the existing one
+    store(tag, chosen);
+  };
+  if (old) $("[data-drop]", box).onclick = () => store("", new Set());
+  box.showModal();
+}
+
 function mountMovies(el, movies, onChange, removable = false) {
   const draw = () => {
+    tagView = new Set([...tagView].filter(t => movies.some(m => hasTag(m, t)))); // some may be gone after an edit
+    const keep = m => !tagView.size || [...tagView].some(t => hasTag(m, t));
     const speakers = speakersOf(movies), unnamed = speakers.some(n => /^Voz \d+$/.test(n));
     el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed && onChange ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
         ${!onChange ? `<p class="small">Los nombres se deducen de la conversación. Los puede corregir quien hizo el análisis.</p></details>` : `<form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
         <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>`}` : "") +
-      `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button>${moviesTab === "map" ? "" : `<label>Orden <select class="order">${Object.entries(ORDERS).map(([k, [name]]) => `<option value="${k}" ${k === currentOrder() ? "selected" : ""}>${name}</option>`).join("")}</select></label>`}</div><div class="pane"></div>`;
+      `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button>${moviesTab === "map" ? "" : `<label>Orden <select class="order">${Object.entries(ORDERS).map(([k, [name]]) => `<option value="${k}" ${k === currentOrder() ? "selected" : ""}>${name}</option>`).join("")}</select></label>`}</div>${tagBarHtml(movies, !!onChange)}<datalist id="known-tags">${tagsOf(movies).map(t => `<option value="${esc(t)}">`).join("")}</datalist><div class="pane"></div>`;
     const pane = $(".pane", el), form = $(".voices form", el);
     if (form) form.onsubmit = ev => {
       ev.preventDefault();
@@ -755,9 +835,39 @@ function mountMovies(el, movies, onChange, removable = false) {
       if (Object.keys(names).length) onChange(renameSpeakers(movies, names), names);
     };
     el.querySelectorAll("[data-tab]").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === moviesTab); b.onclick = () => { moviesTab = b.dataset.tab; draw(); }; });
-    if (moviesTab === "map") return showMap(pane, movies, id => { moviesTab = "cards"; draw(); flashCard(id); });
+    const bar = $(".tagbar", el);
+    if (bar) {
+      bar.onclick = ev => {
+        const b = ev.target.closest("button"), at = b?.dataset.filter;
+        if (!b) return;
+        if (b.dataset.editTag !== undefined) return editTag(b.dataset.editTag, movies, onChange);
+        if (b.dataset.themes !== undefined) return onChange(movies.map(m => m.themes?.length ? withTags(m, m.themes.map(t => cleanTag(t.name, []))) : m));
+        if (at === undefined) tagView = new Set(); else if (!tagView.delete(at)) tagView.add(at);
+        draw();
+      };
+      const grouped = $(".grouped", bar);
+      if (grouped) grouped.onchange = () => { stored("grouped", grouped.checked ? "1" : "0"); draw(); };
+    }
+    if (moviesTab === "map") return showMap(pane, movies.filter(keep), id => { moviesTab = "cards"; draw(); flashCard(id); });
     $(".order", el).onchange = ev => { stored("order", ev.target.value); draw(); $(".order", el).focus(); };
-    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange});
+    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange, keep, groups: stored("grouped") === "1" && tagsOf(movies).length ? [...tagsOf(movies), ""].filter(t => !tagView.size || tagView.has(t)) : null});
+    pane.querySelectorAll("[data-filter]").forEach(b => b.onclick = () => { tagView = new Set([b.dataset.filter]); draw(); bar.scrollIntoView({block: "nearest"}); });
+    pane.querySelectorAll("[data-untag]").forEach(b => b.onclick = () =>
+      onChange(movies.map((m, i) => i === Number(b.dataset.untag) ? withTags(m, m.tags.filter(t => t !== b.dataset.name)) : m)));
+    pane.querySelectorAll("[data-add-tag]").forEach(b => b.onclick = () => {
+      const form = document.createElement("form"), at = Number(b.dataset.addTag);
+      form.innerHTML = `<input type="text" list="known-tags" maxlength="${MAX_TAG}" aria-label="Nuevo tag" placeholder="Tag y Enter" autocomplete="off">`;
+      b.replaceWith(form);
+      const input = $("input", form);
+      input.focus();
+      input.onkeydown = ev => { if (ev.key === "Escape") form.replaceWith(b); };
+      input.onblur = () => { if (!input.value.trim() && form.isConnected) form.replaceWith(b); };
+      form.onsubmit = ev => {
+        ev.preventDefault();
+        const tag = cleanTag(input.value, tagsOf(movies));
+        if (tag) onChange(movies.map((m, i) => i === at ? withTags(m, [...(m.tags || []), tag]) : m));
+      };
+    });
     pane.querySelectorAll("[data-fix]").forEach(b => b.onclick = () => {
       const i = Number(b.dataset.fix);
       pickMovie(movies[i], async film => {
@@ -790,6 +900,7 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
     <div>
       <h3>${title}</h3>${orig}
       <div class="meta">${[meta, rating].filter(Boolean).join(" · ")}</div>
+      ${cardTags(m, index, fixable)}
       ${mentionHtml(m)}
       ${genres || m.tagline || m.overview || rows ? `<details class="about"><summary>Sobre la película</summary>
         ${genres ? `<div class="chips">${genres}</div>` : ""}
@@ -803,10 +914,15 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
 }
 
 function moviesHtml(movies, opts = {}) {
-  const all = sorted(movies).map(m => [m, movies.indexOf(m)]);
+  const {keep = () => true, groups} = opts;
+  if (groups) return groups.map(tag => {
+    const inside = movies.filter(m => hasTag(m, tag)).length;
+    return inside ? `<h2 class="group">${esc(tag || "Sin tag")} <span class="mute">${inside}</span></h2>${moviesHtml(movies, {...opts, groups: null, keep: m => hasTag(m, tag)})}` : "";
+  }).join("");
+  const all = sorted(movies).filter(keep).map(m => [m, movies.indexOf(m)]);
   const ok = all.filter(([m]) => m.matched !== false), bad = all.filter(([m]) => m.matched === false);
-  let h = ok.map(([m, i]) => movieCard(m, {...opts, index: i})).join("") || `<p class="mute">No se encontraron películas.</p>`;
-  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li><b>${esc(m.mentioned_as || m.title)}</b>${opts.fixable ? ` ${fixButton(i, "Identificar")}` : ""}${mentionHtml(m)}</li>`).join("")}</ul></div>`;
+  let h = ok.map(([m, i]) => movieCard(m, {...opts, index: i})).join("") || (bad.length ? "" : `<p class="mute">No se encontraron películas.</p>`);
+  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li><b>${esc(m.mentioned_as || m.title)}</b>${opts.fixable ? ` ${fixButton(i, "Identificar")}` : ""}${cardTags(m, i, opts.fixable)}${mentionHtml(m)}</li>`).join("")}</ul></div>`;
   return h;
 }
 
@@ -824,7 +940,7 @@ const slug = s => (s || "lista").normalize("NFD").replace(/[^\w-]+/g, "-").repla
 
 // ---------- list files (export / import)
 const listFile = l => JSON.stringify({name: l.name, source: l.source || "", movies: l.movies}, null, 2);
-const ARRAY_FIELDS = ["genres", "countries", "directors", "writers", "cast"];
+const ARRAY_FIELDS = ["genres", "countries", "directors", "writers", "cast", "tags"];
 const cleanTurns = ts => Array.isArray(ts) ? ts.filter(t => t?.text).map(t => ({speaker: String(t.speaker ?? ""), text: String(t.text)})) : [];
 const OBJECT_FIELDS = {
   mentions: q => q?.quote && {time: String(q.time ?? ""), speaker: String(q.speaker ?? ""), quote: String(q.quote), ...(q.said && {said: String(q.said)}), ...(q.before && {before: cleanTurns(q.before)}), ...(q.after && {after: cleanTurns(q.after)})},
@@ -1472,6 +1588,7 @@ async function showList(id) {
 }
 
 function route() {
+  tagView = new Set();
   const h = location.hash.replace(/^#/, "") || "/";
   const m = h.match(/^\/lists\/([\w-]+)$/), c = h.match(/^\/compare\/([\w-]+)\/([\w-]+)$/);
   const shared = location.pathname.match(/^\/a\/([\w-]+)\/?$/); // the shareable link of an analysis

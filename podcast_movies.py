@@ -99,6 +99,10 @@ Arma el mapa conceptual que las conecta.
   «robots con conciencia»). Nombre concreto de 1 a 4 palabras, en minúsculas; no uses géneros («drama»)
   ni vaguedades («cine de autor»). «why» explica en una frase (<=160 caracteres) cómo lo trata el grupo.
   Como máximo 8 temas, los más reveladores.
+- tags: subgrupos para filtrar la lista según el papel de cada película en ESTE episodio: rankings («top de Fio»),
+  «menciones de honor», «no la vieron», «decepciones», «mejor fanservice», «clásicos que recuerdan»… Nombre de 1 a 4
+  palabras, en minúsculas salvo los nombres propios. De 3 a 8 tags, con dos o más películas cada uno; una película puede
+  tener varios, y casi todas deberían tener alguno. No uses géneros, directores ni los mismos nombres de «themes».
 - links: relaciones directas entre dos películas. «kind» es:
   «podcast» si en el podcast las comparan o las conectan explícitamente;
   «influence» si una influyó en la otra, es su remake o le hace homenaje;
@@ -148,6 +152,7 @@ PROMPTS_VERSION = hashlib.sha256((NAMES_PROMPT + EXTRACT_PROMPT + RELATE_PROMPT)
 LINK_KINDS = ("podcast", "influence", "saga")
 RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
+    tags=_array(_schema(name=STR, movies=_array(INT))),
     links=_array(_schema(a=INT, b=INT, kind={"type": "string", "enum": list(LINK_KINDS)}, why=STR)))
 
 
@@ -676,7 +681,7 @@ def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None
 
 
 def relate_movies(movies: list["Movie"], transcript: str, llm: Llm | None = None) -> None:
-    """Fills `themes` and `relations` of the matched movies. Shared people are not stored:
+    """Fills `themes`, `tags` and `relations` of the matched movies. Shared people are not stored:
     the page derives them from the credits, so they also work on old and merged lists."""
     ok = [m for m in movies if m.matched]
     if len(ok) < 2:
@@ -691,6 +696,12 @@ def relate_movies(movies: list["Movie"], transcript: str, llm: Llm | None = None
         if len(members) > 1 and t["name"].strip():
             for n in members:
                 ok[n - 1].themes.append({"name": t["name"].strip(), "why": t["why"]})
+    for t in data["tags"]:
+        name, members = " ".join(t["name"].split())[:40], sorted({n for n in t["movies"] if n in valid})
+        if name and len(members) > 1:
+            for n in members:
+                if name.casefold() not in map(str.casefold, ok[n - 1].tags):
+                    ok[n - 1].tags.append(name)
     seen = set()
     for link in data["links"]:
         pair = frozenset((link["a"], link["b"]))
@@ -836,6 +847,7 @@ class Movie:
     opinions: list[dict] = field(default_factory=list)  # {speaker or "", sentiment: -1..1, says}
     sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
+    tags: list[str] = field(default_factory=list)  # subgroups of the list; people edit them by hand
     relations: list[dict] = field(default_factory=list)  # {to: tmdb_id, kind: LINK_KINDS, why}
     order: int = 0  # position in which it was first named, for mentions without a time
 
