@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,6 +14,7 @@ import tempfile  # noqa: E402
 os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfile.mkdtemp())
 
 import app as web  # noqa: E402
+import podcast_import as pi  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
 EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
@@ -266,7 +268,7 @@ class AppTest(unittest.TestCase):
     def test_retry_reuses_transcript(self):
         calls = []
         pm.transcribe = lambda audio, model, progress=None: calls.append(1) or [[[0, 1, "Chihiro"]]]
-        audio = b"same audio bytes for cache test"
+        audio = f"same audio bytes {time.time()}".encode()  # unique: the cache outlives the test run
         for _ in range(2):
             job_id = self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "ep.mp3")}).get_json()["id"]
             for _ in range(50):
@@ -281,6 +283,51 @@ class AppTest(unittest.TestCase):
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})
         self.assertEqual(r.status_code, 400)
+
+    def wait(self, job_id):
+        for _ in range(50):
+            s = self.client.get(f"/api/jobs/{job_id}").get_json()
+            if s["state"] != "running":
+                return s
+            time.sleep(0.1)
+        self.fail("job still running")
+
+    def test_import_job_downloads_once_and_keeps_few(self):
+        url, urls, heard = f"https://cdn.example/{time.time()}", [], []
+
+        def fake_download(u, dest, max_mb, progress=None):
+            urls.append(u)
+            dest.write_bytes(b"audio")
+        pm.transcribe = lambda audio, model, progress=None: heard.append(1) or [[[0, 1, "Chihiro"]]]
+
+        def run(u):
+            r = self.client.post("/api/jobs", data={"episode_url": u, "episode_name": "277: ¿Título?"})
+            s = self.wait(r.get_json()["id"])
+            self.assertEqual((s["state"], s["name"]), ("done", "277: ¿Título?"), s)
+        with mock.patch.object(pi, "download", fake_download), mock.patch.object(web, "KEEP_IMPORTS", 2), \
+                mock.patch.object(web, "IMPORTS", Path(tempfile.mkdtemp())):
+            run(url)
+            run(url)
+            self.assertEqual((urls, len(heard)), ([url], 1))  # the second run reused audio and transcript
+            run(url + "b")
+            run(url + "c")
+            self.assertEqual(len(list(web.IMPORTS.iterdir())), 2)
+            run(url)  # was deleted: downloaded and transcribed again
+            self.assertEqual((len(urls), len(heard)), (4, 4))
+
+    def test_import_job_blocks_internal_address(self):
+        r = self.client.post("/api/jobs", data={"episode_url": "http://127.0.0.1:1/a.mp3"})
+        s = self.wait(r.get_json()["id"])
+        self.assertEqual((s["state"], s["status"]), ("error", "Ese enlace apunta a una dirección no permitida."))
+        r = self.client.post("/api/jobs", data={"episode_url": "file:///etc/passwd"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_episodes_route_errors(self):
+        for body in ({}, [], {"url": 3}, {"url": " "}, {"url": "http://localhost/feed"},
+                     {"url": "https://open.spotify.com/show/0kDiyuvAenuLfFmXMcJxeq"}, {"url": "http://["}):
+            r = self.client.post("/api/episodes", json=body)
+            self.assertEqual(r.status_code, 400, body)
+            self.assertTrue(r.get_json()["error"])
 
 
 if __name__ == "__main__":
