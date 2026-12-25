@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -190,7 +191,14 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_config(self):
-        self.assertEqual(self.client.get("/api/config").get_json(), {"keys_on_server": True})
+        self.assertEqual(self.client.get("/api/config").get_json(),
+                         {"keys_on_server": {"anthropic": True, "tmdb": True}})
+        with unittest.mock.patch.dict(os.environ):
+            del os.environ["ANTHROPIC_API_KEY"]
+            self.assertEqual(self.client.get("/api/config").get_json(),
+                             {"keys_on_server": {"anthropic": False, "tmdb": True}})
+            r = self.client.post("/api/check-keys", data={"anthropic_api_key": "sk-ant-api03-x"})
+            self.assertEqual(r.get_json(), {"ok": True})  # TMDB comes from the server
 
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})

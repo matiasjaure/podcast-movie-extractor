@@ -164,7 +164,9 @@ def healthz():
 
 @app.get("/api/config")
 def config():
-    return jsonify(keys_on_server=bool(os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("TMDB_API_KEY")))
+    """Which keys the server already has, so the form only asks for the missing ones."""
+    return jsonify(keys_on_server={"anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
+                                   "tmdb": bool(os.environ.get("TMDB_API_KEY"))})
 
 
 # ----------------------------------------------------------------- saved lists

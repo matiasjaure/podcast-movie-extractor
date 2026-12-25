@@ -36,10 +36,12 @@ A small Worker (`worker/index.ts`) forwards every request to one **Cloudflare Co
 npm install
 npx wrangler login            # or export CLOUDFLARE_API_TOKEN=…
 npm run deploy                # needs Docker running: builds the image, pushes it, deploys the Worker
-# optional: keys on the server (otherwise each visitor types their own in the form)
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put TMDB_API_KEY
+npx wrangler secret put TMDB_API_KEY         # recommended: the form stops asking for it
+npx wrangler secret put ANTHROPIC_API_KEY    # optional, see the warning below
 ```
+- The form only asks for the keys that are not set on the server. Secrets are kept across deploys.
+- TMDB is free, with no daily cap (about 40 requests/s; the app sends them one at a time), so sharing that key is
+  low risk. Setting the Anthropic key lets anyone with the URL spend your credits.
 - The container sleeps after 30 min without requests. The first visit after that takes ~20 s to wake it up.
 - Each deploy gets a fresh container instance (named after the Worker version), so changes are live on the next
   request. A job that is running while you deploy is lost (the old instance just sleeps). Saved lists are unaffected.
@@ -56,8 +58,8 @@ The app listens on `$PORT`; health check: `/healthz`.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
 
-> ⚠️ The site has no login. If it is public and the keys are set on the server, anyone with the URL can spend your
-> Anthropic credits. Either keep the URL private, or leave the keys unset on the server so each visitor enters their own in the form.
+> ⚠️ The site has no login. If it is public and `ANTHROPIC_API_KEY` is set on the server, anyone with the URL can spend your
+> Anthropic credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
 
 ## Saved lists
 | Where it runs | Storage |

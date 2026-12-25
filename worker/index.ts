@@ -16,7 +16,7 @@ import PAGE from "../static/index.html";
 interface Env {
   APP: DurableObjectNamespace<App>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
-  // Optional secrets (`wrangler secret put …`). Without them, visitors enter their own keys in the form.
+  // Optional secrets (`wrangler secret put …`). The form asks visitors for whichever one is missing.
   ANTHROPIC_API_KEY?: string;
   TMDB_API_KEY?: string;
   WHISPER_MODEL?: string;
@@ -158,7 +158,7 @@ export class App extends DurableObject<Env> {
     const m = url.pathname.match(/^\/api\/lists(?:\/([\w-]+))?\/?$/);
     if (m) return this.lists(request, m[1]);
     if (url.pathname === "/api/config")
-      return json({ keys_on_server: !!(this.env.ANTHROPIC_API_KEY && this.env.TMDB_API_KEY) });
+      return json({ keys_on_server: { anthropic: !!this.env.ANTHROPIC_API_KEY, tmdb: !!this.env.TMDB_API_KEY } });
 
     try {
       await this.ensureRunning();
