@@ -52,6 +52,10 @@ PROVIDERS = {p["id"]: p for p in json.loads(Path(__file__).with_name("static").j
 LLMS = {m["id"]: m | {"provider": p["id"]} for p in PROVIDERS.values() for m in p["models"]}
 
 
+def no_progress(message: str, stage: str | None = None, done: float | None = None, **facts) -> None:
+    """What the slow steps report to; see job_progress.py for the one behind the page."""
+
+
 def provider_of(model: str) -> str:
     """Also for models that aren't in the catalogue (EXTRACT_MODEL can be any)."""
     if model in LLMS:
@@ -329,20 +333,22 @@ def timestamp(seconds: float) -> str:
     return f"{m // 60}:{m % 60:02}:{sec:02}"
 
 
-def transcribe(audio, model_size: str, progress=lambda msg: None) -> list[list]:
+def transcribe(audio, model_size: str, progress=no_progress) -> list[list]:
     """Whisper segments, each a list of [start, end, word]. `audio`: 16 kHz mono samples."""
     from faster_whisper import WhisperModel
 
     if model_size not in _models:
-        progress(f"Cargando modelo {model_size}…")
+        progress(f"Cargando modelo {model_size}…", "transcribe")
         _models[model_size] = WhisperModel(model_size, compute_type="auto")
     model = _models[model_size]
     segments, info = model.transcribe(audio, language="es", vad_filter=True, word_timestamps=True)
     total = info.duration or 1
-    out = []
+    out, words = [], 0
     for seg in segments:
         out.append([[round(float(w.start), 2), round(float(w.end), 2), w.word.strip()] for w in seg.words or []])
-        progress(f"Transcribiendo… {min(seg.end / total, 1):.0%}")
+        words += len(out[-1])
+        done = min(seg.end / total, 1)
+        progress(f"Transcribiendo… {done:.0%}", "transcribe", done, words=words, heard=seg.text.strip())
     return [seg for seg in out if seg]
 
 
@@ -351,12 +357,12 @@ SEGMENTATION = ("csukuangfj/sherpa-onnx-pyannote-segmentation-3-0", "model.onnx"
 VOICE_PRINT = ("csukuangfj/speaker-embedding-models", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx")
 
 
-def diarize(audio, speakers: int = 0, progress=lambda msg: None) -> list[list]:
+def diarize(audio, speakers: int = 0, progress=no_progress) -> list[list]:
     """Who speaks when: [start, end, voice number]. `speakers`: how many people, 0 = find out."""
     import sherpa_onnx as so
     from huggingface_hub import hf_hub_download
 
-    progress("Distinguiendo las voces…")
+    progress("Distinguiendo las voces…", "voices")
     threads = os.cpu_count() or 1
     engine = so.OfflineSpeakerDiarization(so.OfflineSpeakerDiarizationConfig(
         segmentation=so.OfflineSpeakerSegmentationModelConfig(
@@ -367,7 +373,7 @@ def diarize(audio, speakers: int = 0, progress=lambda msg: None) -> list[list]:
         min_duration_on=0.3, min_duration_off=0.5))
 
     def on_chunk(done: int, total: int) -> int:
-        progress(f"Distinguiendo las voces… {done / max(total, 1):.0%}")
+        progress(f"Distinguiendo las voces… {done / max(total, 1):.0%}", "voices", done / max(total, 1))
         return 0
 
     turns = engine.process(audio, callback=on_chunk).sort_by_start_time()
@@ -414,16 +420,20 @@ def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn)
 
     def audio():
         if not samples:
+            progress("Abriendo el audio…", "transcribe")
             samples.append(decode_audio(str(source)))
+            progress("Audio listo", audio_seconds=len(samples[0]) / 16000)
         return samples[0]
 
     segments = _cached(cache / f"words-{model}.json", lambda: transcribe(audio(), model, progress))
+    progress("Transcripción lista", words=sum(map(len, segments)), audio_seconds=segments[-1][-1][1] if segments and not samples else 0)
     try:
         turns = _cached(cache / f"voices-{speakers}.json", lambda: diarize(audio(), speakers, progress))
     except Exception as e:  # an unlabelled transcript is still useful
         print(f"diarize: {type(e).__name__}: {e}", file=sys.stderr)
         warn("No se pudieron distinguir las voces, así que no se indica quién dijo cada cosa.")
         turns = []
+    progress("Voces listas", voices=len({t[2] for t in turns}))
     return label_words(segments, turns)
 
 
@@ -551,13 +561,14 @@ def overall(opinions: list[dict]) -> float | None:
     return round(sum(o["sentiment"] for o in opinions) / len(opinions), 2) if opinions else None
 
 
-def extract_movies(transcript: str, progress=lambda msg: None, llm: Llm | None = None) -> list[dict]:
+def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None) -> list[dict]:
     llm = llm or Llm()
     found: dict[str, dict] = {}
     parts = list(chunks(transcript))
     speakers = speakers_in(transcript)
     for i, part in enumerate(parts, 1):
-        progress(f"Buscando películas en el texto… {i}/{len(parts)}")
+        progress(f"Buscando películas en el texto… {i}/{len(parts)}", "extract", (i - 1) / len(parts),
+                 part=i, parts=len(parts), movies=len(found))
         data = llm.ask_json(f"{EXTRACT_PROMPT}\n\n<transcripcion>\n{part}\n</transcripcion>",
                             EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
         finder = QuoteFinder(part, speakers)
@@ -638,6 +649,32 @@ class Tmdb:
                 return results[0]
         return None
 
+    def lookup(self, query: str) -> list[dict]:
+        """Candidates for a person to choose from. `query`: a title, optionally followed by its year,
+        or an IMDb / TMDB link or id."""
+        query = query.strip()
+        if m := re.search(r"themoviedb\.org/(?:[a-z-]+/)?movie/(\d+)", query):
+            try:
+                results = [self.get(f"/movie/{m[1]}", language="es-ES")]
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                results = []
+        elif m := re.search(r"\btt\d{6,}\b", query):
+            results = self.get(f"/find/{m[0]}", external_source="imdb_id", language="es-ES").get("movie_results", [])
+        else:
+            params = {"language": "es-ES", "include_adult": "false"}
+            results = []
+            # "Dune 1984" is a title and a year, but "Blade Runner 2049" is only a title: try both.
+            if m := re.fullmatch(r"(.+?)[\s,(]+((?:18|19|20)\d\d)\)?", query):
+                results = self.get("/search/movie", query=m[1], year=m[2], **params).get("results", [])[:8]
+            results = results + self.get("/search/movie", query=query, **params).get("results", [])
+        return [{"tmdb_id": r["id"], "title": r.get("title") or r.get("original_title") or "",
+                 "original_title": r.get("original_title") or "", "year": (r.get("release_date") or "")[:4],
+                 "overview": r.get("overview") or "",
+                 "poster_url": f"{IMG}/w92{r['poster_path']}" if r.get("poster_path") else ""}
+                for r in {r["id"]: r for r in results}.values()][:20]
+
     def details(self, tmdb_id: int) -> dict:
         """Full movie record (Spanish where available) with credits, IMDb id and trailers."""
         return self.get(f"/movie/{tmdb_id}", language="es-ES", include_video_language="es,en,null",
@@ -713,6 +750,7 @@ class Movie:
     sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
     relations: list[dict] = field(default_factory=list)  # {to: tmdb_id, kind: LINK_KINDS, why}
+    order: int = 0  # position in which it was first named, for mentions without a time
 
     @property
     def imdb_url(self):
@@ -732,18 +770,19 @@ class Movie:
                                "tmdb_url": self.tmdb_url}
 
 
-def resolve(items: list[dict], tmdb: Tmdb, progress=lambda msg: None) -> list[Movie]:
+def resolve(items: list[dict], tmdb: Tmdb, progress=no_progress) -> list[Movie]:
     movies: list[Movie] = []
     seen: dict[int, dict] = {}  # tmdb id -> item, so two names for one movie end up together
     by_id: dict[int, Movie] = {}
 
     def add_opinion(movie: Movie, it: dict):
+        movie.order = movie.order or n
         movie.mentions = it.get("mentions") or []
         movie.opinions = it.get("opinions") or []
         movie.sentiment = overall(movie.opinions)
 
     for n, it in enumerate(items, 1):
-        progress(f"Buscando en TMDB/IMDb… {n}/{len(items)}")
+        progress(f"Buscando en TMDB/IMDb… {n}/{len(items)}", "tmdb", (n - 1) / len(items), movies=len(items))
         mentioned = it.get("title_mentioned") or ""
         year = it.get("year") if isinstance(it.get("year"), int) else None
         hit = None
@@ -797,7 +836,7 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
                                      encoding="utf-8")
 
 
-def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda msg: None,
+def run_pipeline(source: Path, out: Path, model: str = "medium", progress=no_progress,
                  names: list[str] = (), cache: Path | None = None,
                  llm: Llm | None = None, tmdb_key: str | None = None,
                  warn=lambda msg: print(msg, file=sys.stderr)) -> list[Movie]:
@@ -811,7 +850,7 @@ def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda
         transcript = source.read_text(encoding="utf-8")
     else:
         transcript = listen(source, model, len(names) if len(names) > 1 else 0, cache or out, progress, warn)
-        progress("Averiguando quién es cada voz…")
+        progress("Averiguando quién es cada voz…", "names")
         try:
             transcript = name_voices(transcript, names, llm)
         except Exception as e:  # "Voz 1" is still right, and can be renamed in the page
@@ -820,7 +859,7 @@ def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda
     (out / "transcript.txt").write_text(transcript, encoding="utf-8")
     items = extract_movies(transcript, progress, llm)
     movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress)
-    progress("Buscando relaciones entre las películas…")
+    progress("Buscando relaciones entre las películas…", "relate", movies=len(movies))
     try:
         relate_movies(movies, transcript, llm)
     except Exception as e:  # the movies are the paid-for result: don't lose them over the map
@@ -845,7 +884,7 @@ def main():
             sys.exit(f"Missing env var {var}")
 
     out = args.out or Path("out") / args.audio.stem
-    run_pipeline(args.audio, out, args.model, lambda m: print(f"\r{m:60}", end="", file=sys.stderr),
+    run_pipeline(args.audio, out, args.model, lambda m, *_, **__: print(f"\r{m:60}", end="", file=sys.stderr),
                  names=args.speakers.split(","), llm=llm)
     print(f"\nDone: {out}/movies.md, movies.csv, movies.json", file=sys.stderr)
     if llm.cost is not None:

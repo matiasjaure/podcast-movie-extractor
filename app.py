@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
 import podcast_import as pi
+from job_progress import STAGES, TEXT_ONLY, Progress
 import podcast_movies as pm
 
 HERE = Path(__file__).parent
@@ -107,15 +109,21 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
            about: dict, audio_url: str | None = None):
     job = jobs[job_id]
     out = ROOT / job_id
-    llm = keys["llm"]
+    llm, tracker = keys["llm"], job["progress"]
+
+    def progress(message, stage=None, done=None, **facts):
+        job.update(status=message)
+        tracker(message, stage, done, **facts)
+
     try:
         if run_lock.locked():
             job.update(status="En cola, esperando a que termine otro audio…")
         with run_lock:
+            tracker.start()
             if audio_url:
-                source.symlink_to(imported_audio(audio_url, cache, lambda m: job.update(status=m)).resolve())
+                source.symlink_to(imported_audio(audio_url, cache, progress).resolve())
             started, reused = time.monotonic(), (cache / f"words-{model}.json").exists()
-            movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m),
+            movies = pm.run_pipeline(source, out, model, progress,
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
                                      names=names, cache=cache, **keys)
             seconds = round(time.monotonic() - started)
@@ -127,6 +135,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
                   "speakers": pm.clean_names(names), "minutes": spoken_minutes(transcript),
                   "seconds": seconds, "reused": reused, "version": pm.PROMPTS_VERSION}
         save_analysis(job_id, about, config, movies, transcript, job.get("warning", ""))
+        tracker.finish()
         job.update(state="done", status="Listo", cost=llm.cost, llm=llm.info["name"], movies=movies)
     except Exception as e:  # surface any failure in the UI
         job.update(state="error", status=friendly_error(e), cost=llm.cost, llm=llm.info["name"])
@@ -174,6 +183,36 @@ def check_keys_route():
     return (jsonify(error=err), 400) if err else jsonify(ok=True)
 
 
+def tmdb_route(ask):
+    """Answers with ask(tmdb, body). The key comes from the body when the server has none."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="JSON inválido"), 400
+    key = str(body.get("tmdb_api_key") or "").strip() or os.environ.get("TMDB_API_KEY")
+    if not key:
+        return jsonify(error="Falta la clave de TMDB"), 400
+    try:
+        return jsonify(ask(pm.Tmdb(key), body))
+    except urllib.error.HTTPError as e:
+        return jsonify(error=friendly_error(e)), 400
+    except (OSError, ValueError) as e:
+        print(f"tmdb: {type(e).__name__}: {e}", file=sys.stderr)
+        return jsonify(error="No se pudo consultar TMDB. Inténtalo de nuevo."), 502
+
+
+@app.post("/api/tmdb/search")
+def tmdb_search():
+    def ask(tmdb, body):
+        query = str(body.get("query") or "").strip()[:200]
+        return {"results": tmdb.lookup(query) if query else []}
+    return tmdb_route(ask)
+
+
+@app.post("/api/tmdb/movie")
+def tmdb_movie():
+    return tmdb_route(lambda tmdb, body: pm.movie_from_tmdb(tmdb.details(int(body.get("tmdb_id") or 0))).to_dict())
+
+
 @app.post("/api/episodes")
 def find_episodes():
     body = request.get_json(silent=True)
@@ -199,7 +238,11 @@ def start_job(name: str, source: Path, keys: dict, cache: Path, audio_url: str |
     about = {"podcast": form_text("podcast"), "episode": form_text("episode_name") or name,
              "episode_date": date if re.fullmatch(r"\d{4}-\d\d-\d\d", date) else "",
              "analyzed_by": form_text("analyzed_by"), "edit_hash": hash_key(edit_key)}
-    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": about["episode"]}
+    stages = TEXT_ONLY if source.suffix == ".txt" else [s for s in STAGES if audio_url or s != "download"]
+    minutes = request.form.get("minutes", 0, type=float)  # as far as the page knows; 0 = unknown
+    jobs[job_id] = {"state": "running", "status": "Empezando…", "name": about["episode"], "llm": keys["llm"].info["name"],
+                    "progress": Progress(stages, model, minutes * 60 if 0 < minutes < 6000 else 0),
+                    "spent": lambda: keys["llm"].cost}
     threading.Thread(target=worker, args=(job_id, source, model, keys, names, cache, about, audio_url), daemon=True).start()
     return jsonify(id=job_id, edit_key=edit_key)
 
@@ -245,7 +288,13 @@ def create_job():
 
 @app.get("/api/jobs/<job_id>")
 def job_status(job_id):
-    return jsonify(jobs.get(job_id) or {"state": "error", "status": "Trabajo no encontrado"})
+    job = jobs.get(job_id)
+    if not job:  # jobs live in memory: the server restarted
+        return jsonify(state="error", lost=True, status="Se perdió el contacto con el proceso porque el servidor se reinició. Si había una versión nueva, puede que aparezca en Episodios al terminar; si no, vuelve a empezarlo.")
+    ids = list(jobs)
+    ahead = sum(jobs[i]["state"] == "running" for i in ids[:ids.index(job_id)])
+    return jsonify({k: v for k, v in job.items() if k not in ("progress", "spent")}
+                   | {"cost": job["spent"](), "progress": job["progress"].snapshot() | {"ahead": ahead}})
 
 
 @app.get("/files/<job_id>/<name>")

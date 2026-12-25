@@ -35,6 +35,11 @@ Paste an episode link or upload the file. Links can be:
 
 Transcription runs inside the app (faster-whisper), no transcription API needed.
 
+### Progress
+While a job runs the page shows a progress bar, elapsed and remaining time, each stage and what has been found so far
+(`job_progress.py`). The remaining time starts as a guess from the audio's length and then follows the measured pace.
+The job survives a page reload or a closed tab, and its result is saved on its own. A server restart loses it.
+
 ### Choosing the LLM
 Pick a platform in the form (Anthropic, Google, OpenAI or DeepSeek); it then asks for that platform's key and offers its models, each with an estimated cost for the chosen episode (from its length), and
 shows the cost worked out from the tokens really used when it finishes. The models and their prices are in `static/llms.json`:
@@ -106,6 +111,12 @@ The app listens on `$PORT`; health check: `/healthz`.
 
 > ⚠️ Without accounts (see above), if the site is public and an LLM key is set on the server, anyone with the URL can spend your
 > credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
+
+## Fixing and exploring the results
+- **No es esta película** / **Identificar** on a card searches TMDB by title, title + year, or an IMDb / TMDB link. What the
+  podcast said about the movie is kept. If the right movie already had a card, both are joined.
+- **Orden**: as named in the podcast, title, year, opinion or TMDB rating. The Letterboxd CSV uses the same order.
+- **Mapa de relaciones**: drag to move, pinch or Ctrl + wheel to zoom, **Pantalla completa** to explore it.
 
 ## Saved lists
 | Where it runs | Storage |

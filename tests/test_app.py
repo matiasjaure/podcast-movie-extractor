@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 
 os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfile.mkdtemp())
 
@@ -18,6 +19,10 @@ import app as web  # noqa: E402
 import podcast_import as pi  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
+web.ROOT = Path(tempfile.mkdtemp())  # transcripts cached by an earlier run must not leak in
+web.TRANSCRIPTS, web.IMPORTS = web.ROOT / "transcripts", web.ROOT / "imports"
+
+TMDB = pm.Tmdb  # the real one, before tests stub it
 EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
 
 
@@ -120,6 +125,51 @@ class AppTest(unittest.TestCase):
         self.assertEqual(m.opinions, [op("Fio", 0.75, "a b"), op("Calo", -0.25, "c")])
         self.assertEqual((m.sentiment, len(m.mentions)), (0.25, 2))
         self.assertIsNone(pm.overall([]))
+
+    def test_order_of_appearance_is_kept(self):
+        class TwoFilms(FakeTmdb):
+            def search(self, title, year):
+                return {"id": len(title)}
+
+            def details(self, tmdb_id):
+                return DETAILS | {"id": tmdb_id, "title": "x" * tmdb_id}
+        movies = pm.resolve([{"title_mentioned": n, "context": "", "mentions": []} for n in ("bbb", "a", "bbb")], TwoFilms(""))
+        self.assertEqual({m.tmdb_id: m.order for m in movies}, {3: 1, 1: 2})  # first time each was named
+
+    def test_lookup_by_title_year_or_link(self):
+        calls = []
+
+        def get(self, path, **params):
+            calls.append((path, params.get("query"), params.get("year")))
+            hit = {"id": 7, "title": "Duna", "original_title": "Dune", "release_date": "1984-12-14", "poster_path": "/d.jpg"}
+            if path.startswith("/movie/404"):
+                raise web.urllib.error.HTTPError("https://api.themoviedb.org/3/movie/404", 404, "no", {}, None)
+            return hit if path.startswith("/movie/") else {"results": [hit], "movie_results": [hit]}
+        with mock.patch.object(TMDB, "get", get):
+            tmdb = TMDB("k")
+            for query, expected in {
+                "Dune 1984": [("/search/movie", "Dune", "1984"), ("/search/movie", "Dune 1984", None)],
+                "1917": [("/search/movie", "1917", None)],
+                "https://www.themoviedb.org/movie/841-dune?language=es": [("/movie/841", None, None)],
+                "https://www.imdb.com/es/title/tt0087182/": [("/find/tt0087182", None, None)],
+            }.items():
+                calls.clear()
+                (found,) = tmdb.lookup(query)  # the same film twice is listed once
+                self.assertEqual(calls, expected)
+            self.assertEqual((found["tmdb_id"], found["year"], found["poster_url"]),
+                             (7, "1984", "https://image.tmdb.org/t/p/w92/d.jpg"))
+            self.assertEqual(tmdb.lookup("https://www.themoviedb.org/movie/404"), [])
+
+    def test_tmdb_routes(self):
+        with mock.patch.object(FakeTmdb, "lookup", lambda self, q: [{"tmdb_id": 129}], create=True):
+            r = self.client.post("/api/tmdb/search", json={"query": " Chihiro "})
+            self.assertEqual(r.get_json(), {"results": [{"tmdb_id": 129}]})
+            self.assertEqual(self.client.post("/api/tmdb/search", json={"query": ""}).get_json(), {"results": []})
+        film = self.client.post("/api/tmdb/movie", json={"tmdb_id": 129}).get_json()
+        self.assertEqual((film["title"], film["imdb_url"]), ("El viaje de Chihiro", "https://www.imdb.com/title/tt0245429/"))
+        self.assertEqual(self.client.post("/api/tmdb/movie", json=[1]).status_code, 400)
+        with mock.patch.dict(os.environ, {"TMDB_API_KEY": ""}):
+            self.assertIn("clave de TMDB", self.client.post("/api/tmdb/search", json={"query": "x"}).get_json()["error"])
 
     def test_words_are_given_to_voices(self):
         words = [[[0, 1, "hola"], [1, 2, "Calo"], [2.1, 3, "hola"], [3, 4, "Fio"]], [[61, 62, "sigo"], [62, 63, "yo"]]]
@@ -367,6 +417,36 @@ class AppTest(unittest.TestCase):
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 7), 0.3)  # Friday, peak
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 25, 4), 0.15)
         self.assertEqual(cost("deepseek-flash", 1_000_000, 2026, 12, 26, 7), 0.15)  # Saturday
+
+    def test_job_reports_progress(self):
+        release = threading.Event()
+
+        def slow(audio, model, progress=None):
+            progress("Transcribiendo… 50%", "transcribe", 0.5, words=7, heard="hola")
+            release.wait(5)
+            return [[[0, 1, "Chihiro"]]]
+        pm.transcribe = slow
+
+        def post():
+            audio = f"progress {time.time()}".encode()
+            return self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "e.mp3"), "minutes": "10"}).get_json()["id"]
+        first = post()
+        for _ in range(50):
+            p = self.client.get(f"/api/jobs/{first}").get_json()["progress"]
+            if p["facts"].get("words"):
+                break
+            time.sleep(0.05)
+        second = post()
+        self.assertEqual((p["facts"]["words"], p["facts"]["audio_seconds"], p["ahead"]), (7, 600, 0))
+        self.assertEqual([(x["id"], x["state"]) for x in p["stages"]][:2], [("transcribe", "active"), ("voices", "pending")])
+        self.assertGreater(p["eta"], 0)
+        waiting = self.client.get(f"/api/jobs/{second}").get_json()["progress"]
+        self.assertEqual((waiting["eta"], waiting["ahead"]), (None, 1))
+        release.set()
+        self.wait(second)
+        done = self.wait(first)
+        self.assertEqual((done["progress"]["percent"], done["progress"]["eta"]), (100, None))
+        self.assertTrue(self.client.get("/api/jobs/nope").get_json()["lost"])
 
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})

@@ -60,15 +60,25 @@ dt{color:var(--mute)} dd{margin:0}
 .voices{margin:0 0 12px}
 .voices .row{margin-top:8px}
 .voices input{flex:0 1 150px;min-width:110px}
-.tabs{display:flex;gap:6px;margin:0 0 12px}
+.tabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap;align-items:center}
+.tabs label{margin:0 0 0 auto;display:flex;gap:8px;align-items:center}
+.tabs select{width:auto}
 .tabs button{background:var(--card);color:var(--fg);border-radius:999px;font-weight:400}
 .tabs button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:600}
 .flash{outline:2px solid var(--acc);outline-offset:2px}
 /* The map is a night sky in both themes. */
 .sky,.mini{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4}
 .sky{background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
-.sky-map{overflow:auto;max-height:78vh;min-width:0}
-.sky svg{display:block;margin:auto}
+.sky-map{position:relative;overflow:hidden;min-width:0;min-height:0}
+.sky-map>svg{display:block;width:100%;height:100%;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.sky-map>svg.panning{cursor:grabbing}
+.sky-tools{position:absolute;top:10px;right:10px;display:flex;gap:6px}
+.sky-tools button{background:#1b2738;color:var(--ink);border:1px solid #ffffff2e;min-width:40px;height:40px;padding:0 10px;font-size:15px}
+.sky.full{position:fixed;inset:0;z-index:50;border-radius:0;width:100%;height:100%;grid-template-rows:minmax(0,1fr) auto}
+.sky.full .sky-map{height:auto!important}
+.sky.full .sky-map>svg{position:absolute;inset:0;touch-action:none}
+.sky.full .sky-side{max-height:none}
+body:has(.sky.full){overflow:hidden}
 .sky-side{padding:16px;border-left:1px solid #ffffff1f;font-size:14px;overflow:auto;max-height:78vh}
 .sky-side h3{margin:0 0 2px;font-size:17px}
 .sky-side ul{list-style:none;margin:12px 0;padding:0}
@@ -90,7 +100,15 @@ dt{color:var(--mute)} dd{margin:0}
 .focusing .edge.near{opacity:1}
 @keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
 @media(prefers-reduced-motion:reduce){.edge{animation:none}.node,.edge{transition:none}}
-@media(max-width:760px){.sky{grid-template-columns:1fr}.sky-side{border-left:0;border-top:1px solid #ffffff1f;max-height:none}.sky-map{max-height:64vh}}
+@media(max-width:760px){.sky{grid-template-columns:1fr}.sky-side{border-left:0;border-top:1px solid #ffffff1f;max-height:none}
+  .sky.full{grid-template-rows:minmax(0,1fr) auto}.sky.full .sky-side{max-height:34vh}.sky.full .sky-legend{display:none}}
+.fix{margin-top:10px;padding:5px 12px;font-size:13px;font-weight:400}
+.pick{width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:18px}
+.pick::backdrop{background:#000a}
+.pick .found{display:block;width:100%;background:none;color:var(--fg);font-weight:400;text-align:left;border-radius:8px;padding:8px;display:grid;grid-template-columns:46px 1fr;gap:12px}
+.pick .found:hover,.pick .found:focus-visible{background:var(--card2)}
+.pick .found img,.pick .found i{width:46px;height:69px;object-fit:cover;border-radius:4px;background:var(--card2)}
+.pick .found .small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .links{display:flex;gap:12px;flex-wrap:wrap;font-size:14px;font-weight:600}
 .links a.imdb{color:var(--imdb)}
 .x{position:absolute;top:10px;right:10px;background:transparent;color:var(--mute);border:0;font-size:20px;padding:2px 8px}
@@ -111,6 +129,20 @@ dt{color:var(--mute)} dd{margin:0}
 .pills{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:6px}
 .pills label{display:flex;gap:8px;align-items:center;margin:0;padding:9px 12px;border:1px solid var(--line);border-radius:8px;color:var(--fg);font-size:14px;cursor:pointer}
 .pills label:has(:checked){background:var(--card2);border-color:var(--acc)}
+.prog h2{margin:0;font-size:17px}
+.prog-h{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.prog-h b{font-size:22px;font-variant-numeric:tabular-nums}
+.bar{height:10px;border-radius:5px;background:var(--card2);overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;border-radius:5px;background:var(--acc);transition:width .8s}
+.bar.wait i{width:30%!important;animation:slide 1.6s ease-in-out infinite alternate}
+@keyframes slide{from{margin-left:0}to{margin-left:70%}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}.bar.wait i{animation:none}}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0 0}
+.facts dt{font-size:12px} .facts dd{font-weight:600;font-variant-numeric:tabular-nums}
+.stages{list-style:none;margin:14px 0 0;padding:0;font-size:14px}
+.stages li{display:grid;grid-template-columns:20px 1fr auto;gap:6px;padding:3px 0;color:var(--mute);font-variant-numeric:tabular-nums}
+.stages .active{color:var(--fg);font-weight:600} .stages .done span:first-child{color:var(--acc)}
+.heard{font-style:italic;color:var(--mute);font-size:13px;margin:12px 0 0;min-height:40px}
 .pills input{accent-color:var(--acc);margin:0}
 h2{font-size:18px;margin:4px 0 12px}
 .login{max-width:480px;margin-left:auto;margin-right:auto}
@@ -147,6 +179,7 @@ h2{font-size:18px;margin:4px 0 12px}
   <h1>🎬 Podcast → Películas</h1>
   <nav><a href="/#/" id="nav-new">Analizar</a><a href="/#/board" id="nav-board">Episodios</a><a href="/#/lists" id="nav-lists">Mis listas</a><a href="/#/login" id="nav-account" hidden>Entrar</a></nav>
 </header>
+<p id="note" class="card" role="status" hidden></p>
 <div id="view"></div>
 </main>
 
@@ -190,6 +223,7 @@ h2{font-size:18px;margin:4px 0 12px}
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
     <p class="small mute" style="margin-bottom:0">Al terminar, el resultado queda guardado en <a href="/#/board">Episodios</a>, con la transcripción, y lo puede ver cualquiera que entre a esta web. <span id="signed"></span></p>
   </form>
+  <section id="prog"></section>
 </template>
 
 <script>
@@ -369,12 +403,12 @@ function showMap(el, movies, openCard) {
     el.innerHTML = `<div class="card"><p>No encontré relaciones entre estas películas: no comparten temas, personas ni saga.</p></div>`;
     return;
   }
-  const narrow = el.clientWidth < 760, room = el.clientWidth - (narrow ? 0 : 290);
+  const narrow = innerWidth <= 760, room = el.clientWidth - (narrow ? 0 : 290);
   layout(nodes, edges, narrow ? .75 : 1.3);
   const P = [...nodes.values()], pad = 70;
   const x0 = Math.min(...P.map(p => p.x)) - pad, y0 = Math.min(...P.map(p => p.y)) - pad;
   const w = Math.max(...P.map(p => p.x)) + pad - x0, h = Math.max(...P.map(p => p.y)) + pad + 14 - y0;
-  // Fit the width, but never so small that labels can't be read: then the map scrolls.
+  // Fit the width, but never so small that labels can't be read: then you move around it.
   const scale = Math.min(1.25, Math.max(room / w, .85));
   const stars = Array.from({length: Math.min(160, Math.round(w * h / 7000))}, (_, i) =>
     `<circle cx="${(x0 + (i * 7919 % 1000) / 1000 * w).toFixed()}" cy="${(y0 + (i * 6421 % 997) / 997 * h).toFixed()}" r="${i % 5 ? .7 : 1.2}" fill="#fff" opacity="${.12 + i % 4 * .08}"/>`).join("");
@@ -399,7 +433,8 @@ function showMap(el, movies, openCard) {
   }).join("");
   const old = movies.every(m => m.themes === undefined);
   el.innerHTML = `<div class="sky">
-      <div class="sky-map"><svg viewBox="${x0} ${y0} ${w} ${h}" width="${w * scale}" height="${h * scale}" role="group" aria-label="Mapa de relaciones entre películas">${stars}<g>${edgeSvg}</g>${nodeSvg}</svg></div>
+      <div class="sky-map" style="height:${Math.round(Math.min(h * scale, innerHeight * (narrow ? .64 : .78)))}px"><svg tabindex="0" role="group" aria-label="Mapa de relaciones entre películas. Flechas para moverte, más y menos para el zoom.">${stars}<g>${edgeSvg}</g>${nodeSvg}</svg>
+        <div class="sky-tools"><button data-zoom="1.4" aria-label="Acercar">+</button><button data-zoom="0.714" aria-label="Alejar">−</button><button data-fit>Ver todo</button><button data-full>Pantalla completa</button></div></div>
       <aside class="sky-side" aria-live="polite"></aside>
       <div class="sky-legend">
         <span><svg width="14" height="14"><circle cx="7" cy="7" r="6" fill="var(--theme)"/></svg>Tema en común</span>
@@ -441,39 +476,228 @@ function showMap(el, movies, openCard) {
         ? `<h3>${esc(p.name)}</h3><span class="kind">${esc([p.movie.year, (p.movie.directors || []).join(", ")].filter(Boolean).join(" · "))}</span>${sentimentHtml(p.movie)}<ul>${items}</ul><button data-card="${esc(p.movie.tmdb_id)}">Ver ficha</button>`
         : `<span class="kind">${p.type === "theme" ? "Tema en común" : "Personas en común"}</span><h3>${esc(p.name)}</h3>${p.why.map(x => `<p>${esc(x)}</p>`).join("")}<ul>${items}</ul>`;
     }
-    side.querySelectorAll("[data-go]").forEach(b => b.onclick = () => pin(b.dataset.go));
-    side.querySelectorAll("[data-card]").forEach(b => b.onclick = () => openCard(b.dataset.card));
+    side.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { const p = nodes.get(b.dataset.go); pin(b.dataset.go); reveal(p.x, p.y); });
+    side.querySelectorAll("[data-card]").forEach(b => b.onclick = () => { exitFull(); openCard(b.dataset.card); });
   };
   const pin = id => {
     pinned = id;
     nodeEls.forEach((x, k) => x.classList.toggle("on", k === id));
     highlight(id); panel(id);
   };
-  svg.onclick = ev => { const n = ev.target.closest("[data-n]"); pin(n && n.dataset.n !== pinned ? n.dataset.n : null); };
+  const {reveal, dragged, exitFull} = navigateMap($(".sky", el), {x0, y0, w, h, scale});
+  svg.onclick = ev => { if (dragged()) return; const n = ev.target.closest("[data-n]"); pin(n && n.dataset.n !== pinned ? n.dataset.n : null); };
   svg.onkeydown = ev => {
     if (ev.key === "Escape") return pin(null);
     const n = ev.target.closest("[data-n]");
     if (n && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); pin(n.dataset.n); }
   };
   nodeEls.forEach((x, id) => {
+    x.onfocus = () => { if (x.matches(":focus-visible")) reveal(nodes.get(id).x, nodes.get(id).y); };
     x.onpointerenter = ev => { if (ev.pointerType === "mouse") highlight(id); };
     x.onpointerleave = () => highlight(pinned);
   });
   panel(null);
-  const box = $(".sky-map", el); // start centred when the map is bigger than its frame
-  box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2; box.scrollTop = (box.scrollHeight - box.clientHeight) / 2;
+}
+
+// Drag, wheel, pinch, keys and full screen for the map. `scale`: pixels per map unit to start with.
+function navigateMap(sky, {x0, y0, w, h, scale}) {
+  const svg = $(".sky-map svg", sky), fullBtn = $("[data-full]", sky);
+  let k = scale, cx = x0 + w / 2, cy = y0 + h / 2, refit = false, moved = false;
+  const isFull = () => sky.classList.contains("full");
+  const size = () => [svg.clientWidth || 1, svg.clientHeight || 1];
+  const fitScale = () => { const [W, H] = size(); return Math.min(W / w, H / h); };
+  const apply = () => {
+    const [W, H] = size();
+    cx = Math.max(x0, Math.min(x0 + w, cx)); cy = Math.max(y0, Math.min(y0 + h, cy)); // never lose the map
+    svg.setAttribute("viewBox", `${cx - W / 2 / k} ${cy - H / 2 / k} ${W / k} ${H / k}`);
+  };
+  const fit = () => { k = Math.min(1.6, fitScale()); cx = x0 + w / 2; cy = y0 + h / 2; apply(); };
+  // Zooms keeping the point under (px, py) in place.
+  const zoom = (factor, px, py) => {
+    const [W, H] = size(), dx = (px ?? W / 2) - W / 2, dy = (py ?? H / 2) - H / 2;
+    const next = Math.max(Math.min(fitScale(), .85) * .8, Math.min(4, k * factor));
+    cx += dx / k - dx / next; cy += dy / k - dy / next; k = next; apply();
+  };
+  const at = ev => { const r = svg.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
+  const reveal = (x, y) => {
+    const [W, H] = size(), m = 60;
+    if (Math.abs(x - cx) * k > W / 2 - m || Math.abs(y - cy) * k > H / 2 - m) { cx = x; cy = y; apply(); }
+  };
+
+  const touches = new Map(); // pointer id -> [x, y]
+  let start = null;
+  svg.onpointerdown = ev => {
+    if (ev.button) return;
+    if (!touches.size) { moved = false; start = at(ev); }
+    touches.set(ev.pointerId, at(ev));
+  };
+  svg.onpointermove = ev => {
+    const old = touches.get(ev.pointerId), now = at(ev);
+    if (!old) return;
+    if (!moved && touches.size === 1 && Math.hypot(now[0] - start[0], now[1] - start[1]) < 6) return; // still a click
+    if (!moved) { moved = true; svg.classList.add("panning"); for (const id of touches.keys()) svg.setPointerCapture(id); }
+    const n = touches.size;
+    cx -= (now[0] - old[0]) / k / n; cy -= (now[1] - old[1]) / k / n;
+    if (n === 2) {
+      const [, other] = [...touches].find(([id]) => id !== ev.pointerId);
+      const dist = p => Math.hypot(p[0] - other[0], p[1] - other[1]) || 1;
+      zoom(dist(now) / dist(old), (now[0] + other[0]) / 2, (now[1] + other[1]) / 2);
+    }
+    touches.set(ev.pointerId, now); apply();
+  };
+  svg.onpointerup = svg.onpointercancel = ev => { touches.delete(ev.pointerId); if (!touches.size) svg.classList.remove("panning"); };
+  svg.onpointerleave = ev => { if (!moved) touches.delete(ev.pointerId); };
+  svg.addEventListener("wheel", ev => { // in the page a plain wheel scrolls the page; Ctrl or a trackpad pinch zooms
+    if (!isFull() && !ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    const px = ev.deltaY * (ev.deltaMode === 1 ? 16 : 1);
+    zoom(Math.exp(-Math.max(-100, Math.min(100, px)) * (ev.ctrlKey ? .01 : .0022)), ...at(ev));
+  }, {passive: false});
+  svg.addEventListener("keydown", ev => {
+    const step = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[ev.key];
+    if (step) { cx += step[0] * 80 / k; cy += step[1] * 80 / k; apply(); }
+    else if (ev.key === "+" || ev.key === "=") zoom(1.25);
+    else if (ev.key === "-") zoom(.8);
+    else if (ev.key === "0") fit();
+    else return;
+    ev.preventDefault();
+  });
+  sky.querySelectorAll("[data-zoom]").forEach(b => b.onclick = () => zoom(Number(b.dataset.zoom)));
+  $("[data-fit]", sky).onclick = fit;
+
+  // The class alone already covers the window: that is all there is on iPhone, which has no real full screen.
+  const setFull = on => {
+    if (on === isFull()) return;
+    sky.classList.toggle("full", on); fullBtn.textContent = on ? "Salir" : "Pantalla completa"; refit = true;
+    if (on) sky.requestFullscreen?.().catch(() => {});
+    else if (document.fullscreenElement === sky) document.exitFullscreen().catch(() => {});
+    fit();
+  };
+  fullBtn.onclick = () => setFull(!isFull());
+  sky.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
+  sky.addEventListener("keydown", ev => { if (ev.key === "Escape" && isFull() && !document.fullscreenElement) setFull(false); });
+  new ResizeObserver(() => { if (refit) { refit = false; fit(); } else apply(); }).observe(svg);
+  apply();
+  return {reveal, dragged: () => moved, exitFull: () => setFull(false)};
+}
+
+// ---------- order of the movies
+const seconds = t => String(t).split(":").reduce((s, x) => s * 60 + Number(x), 0);
+const firstTime = m => Math.min(...(m.mentions || []).filter(q => q.time).map(q => seconds(q.time)), Infinity);
+const byTitle = (a, b) => String(a.title).localeCompare(String(b.title), "es", {numeric: true});
+// Movies without the value go last in either direction.
+const byNumber = (value, sign = 1) => (a, b) => {
+  const x = value(a), y = value(b), has = v => Number.isFinite(v);
+  return has(x) && has(y) ? sign * (x - y) : has(y) - has(x);
+};
+const ORDERS = {
+  mention: ["Como se nombraron", (a, b) => byNumber(firstTime)(a, b) || byNumber(m => m.order || NaN)(a, b)],
+  title: ["Título (A-Z)", byTitle],
+  newest: ["Más nuevas primero", byNumber(m => m.year ?? NaN, -1)],
+  oldest: ["Más antiguas primero", byNumber(m => m.year ?? NaN)],
+  opinion: ["Mejor opinión en el podcast", byNumber(m => m.sentiment ?? NaN, -1)],
+  rating: ["Mejor puntuación en TMDB", byNumber(m => m.rating ?? NaN, -1)],
+};
+const currentOrder = () => { const o = stored("order"); return Object.hasOwn(ORDERS, o) ? o : "mention"; };
+const sorted = movies => [...movies].sort((a, b) => ORDERS[currentOrder()][1](a, b) || byTitle(a, b));
+
+// ---------- fixing a wrong movie by hand
+// What the podcast said stays; what describes the film is replaced. Influence and saga links were about the wrong film.
+const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "relations", "order"];
+function replaceMovie(movies, index, film) {
+  const old = movies[index], twin = movies.findIndex((m, i) => i !== index && m.tmdb_id === film.tmdb_id);
+  if (old.tmdb_id === film.tmdb_id) return movies;
+  const fixed = {...film, matched: true};
+  for (const f of PODCAST_FIELDS) { delete fixed[f]; if (old[f] !== undefined) fixed[f] = old[f]; }
+  const relink = (m, from) => m.relations ? {...m, relations: m.relations
+    .filter(l => l.kind === "podcast" || !(from || l.to === old.tmdb_id))
+    .map(l => l.to === old.tmdb_id ? {...l, to: film.tmdb_id} : l).filter(l => l.to !== m.tmdb_id)} : m;
+  let out = movies.map((m, i) => i === index ? relink(fixed, true) : old.tmdb_id ? relink(m, false) : m);
+  if (twin < 0) return out;
+  // The right movie was already there: one card with everything that was said.
+  const a = out[twin], b = out[index], union = (x, y, id) => [...new Map([...(x || []), ...(y || [])].map(v => [id(v), v])).values()];
+  const opinions = mergeOpinions([...(a.opinions || []), ...(b.opinions || [])]), scores = [a.sentiment, b.sentiment].filter(Number.isFinite);
+  const both = {...a,
+    mentioned_as: [...new Set([a.mentioned_as, b.mentioned_as].filter(Boolean))].join(" / "),
+    context: [...new Set([a.context, b.context].filter(Boolean))].join(" "),
+    mentions: union(a.mentions, b.mentions, q => q.quote).sort((p, q) => seconds(p.time || 0) - seconds(q.time || 0)),
+    opinions, sentiment: opinions.length ? average(opinions.map(o => o.sentiment)) : scores.length ? average(scores) : a.sentiment ?? b.sentiment,
+    themes: union(a.themes, b.themes, t => t.name.toLowerCase()),
+    relations: union(a.relations, b.relations, l => `${l.to}|${l.kind}`),
+    order: Math.min(a.order || Infinity, b.order || Infinity)};
+  if (!Number.isFinite(both.order)) delete both.order;
+  return out.map((m, i) => i === twin ? both : m).filter((_, i) => i !== index);
+}
+
+// Asks which movie it really is. onPick(film) and onRemove() return false when the change couldn't be stored.
+async function pickMovie(m, onPick, onRemove) {
+  const box = document.createElement("dialog"), quote = (m.mentions || [])[0];
+  box.className = "pick"; box.setAttribute("aria-label", "Corregir película");
+  box.innerHTML = `<h2>¿Qué película es?</h2>
+    <p class="small mute">En el podcast: «${esc(m.mentioned_as || m.title)}»${m.context ? ` — ${esc(m.context)}` : ""}${quote ? `<br>${quote.time ? esc(quote.time.replace(/^0:/, "")) + " " : ""}«…${esc(quote.quote)}…»` : ""}</p>
+    <form class="row"><input type="text" name="q" maxlength="200" autocomplete="off" aria-label="Título o enlace" value="${esc(m.mentioned_as || m.title)}"><button>Buscar</button></form>
+    <p class="small mute">Puedes agregar el año (Dune 1984) o pegar un enlace de IMDb o TMDB.</p>
+    <div class="key" hidden><label>Clave de TMDB</label><input type="password" name="key" autocomplete="off" aria-label="Clave de TMDB"></div>
+    <p class="say small mute" role="status"></p><div class="results"></div>
+    <p class="row"><button type="button" class="danger" data-drop>No es una película: quitarla</button><button type="button" class="alt" data-close>Cancelar</button></p>`;
+  document.body.append(box);
+  const q = $("[name=q]", box), key = $("[name=key]", box), say = $(".say", box), results = $(".results", box);
+  const tell = (text, bad) => { say.className = `say small ${bad ? "err" : "mute"}`; say.textContent = text; };
+  const leave = () => box.close();
+  addEventListener("hashchange", leave);
+  box.onclose = () => { removeEventListener("hashchange", leave); box.remove(); };
+  $("[data-close]", box).onclick = leave;
+  let turn = 0;
+  const ask = (path, body) => api(path, {method: "POST", body: JSON.stringify({...body, tmdb_api_key: key.value.trim()})});
+  const store = async change => {
+    box.querySelectorAll("button").forEach(b => b.disabled = true);
+    try { if (await change() === false) throw new Error("No se pudo guardar el cambio. Inténtalo de nuevo."); leave(); }
+    catch (e) { tell(e.message, true); box.querySelectorAll("button").forEach(b => b.disabled = false); }
+  };
+  const search = async () => {
+    const mine = ++turn;
+    results.innerHTML = "";
+    if (!q.value.trim()) return tell("Escribe un título", true);
+    tell("Buscando… (la primera vez puede tardar unos segundos)");
+    let found;
+    try { found = (await ask("/api/tmdb/search", {query: q.value})).results; }
+    catch (e) { if (mine === turn) tell(e.message, true); return; }
+    if (mine !== turn) return;
+    tell(found.length ? "Elige la correcta:" : "No encontré nada. Prueba con el título original o con el enlace de IMDb.");
+    results.innerHTML = found.map((f, i) => `<button type="button" class="found" data-i="${i}">
+      ${safeUrl(f.poster_url) ? `<img src="${esc(safeUrl(f.poster_url))}" alt="" loading="lazy">` : "<i></i>"}
+      <span><b>${esc(f.title)}</b> ${esc(f.year)}${f.tmdb_id === m.tmdb_id ? ` <span class="chip">actual</span>` : ""}${f.original_title !== f.title ? `<br><span class="small mute">${esc(f.original_title)}</span>` : ""}
+      <span class="small mute">${esc(f.overview)}</span></span></button>`).join("");
+    results.querySelectorAll("[data-i]").forEach(b => b.onclick = () => store(async () => {
+      tell("Cargando la ficha…");
+      return onPick(await ask("/api/tmdb/movie", {tmdb_id: found[b.dataset.i].tmdb_id}));
+    }));
+  };
+  $("form", box).onsubmit = ev => { ev.preventDefault(); search(); };
+  $("[data-drop]", box).onclick = () => store(onRemove);
+  box.showModal(); q.select();
+  if (!Object.keys(config.keys_on_server).length) try { config = await api("/api/config"); } catch {}
+  if (config.keys_on_server.tmdb === false) {
+    $(".key", box).hidden = false; key.value = $("#tk")?.value || "";
+    if (!key.value) return tell("Escribe tu clave de TMDB y pulsa Buscar");
+  }
+  search();
 }
 
 // Cards / map switch, used for analyses and saved lists. `onChange(movies, names)` stores an edit (`names`: people
 // renamed, {old: new}); without it nothing can be edited.
 let moviesTab = "cards";
+function flashCard(id) {
+  const card = document.getElementById(`movie-${id}`);
+  if (card) { card.scrollIntoView({block: "center"}); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
+}
 function mountMovies(el, movies, onChange, removable = false) {
   const draw = () => {
     const speakers = speakersOf(movies), unnamed = speakers.some(n => /^Voz \d+$/.test(n));
     el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed && onChange ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
         ${!onChange ? `<p class="small">Los nombres se deducen de la conversación. Los puede corregir quien hizo el análisis.</p></details>` : `<form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
         <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>`}` : "") +
-      `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button></div><div class="pane"></div>`;
+      `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button>${moviesTab === "map" ? "" : `<label>Orden <select class="order">${Object.entries(ORDERS).map(([k, [name]]) => `<option value="${k}" ${k === currentOrder() ? "selected" : ""}>${name}</option>`).join("")}</select></label>`}</div><div class="pane"></div>`;
     const pane = $(".pane", el), form = $(".voices form", el);
     if (form) form.onsubmit = ev => {
       ev.preventDefault();
@@ -481,19 +705,24 @@ function mountMovies(el, movies, onChange, removable = false) {
       if (Object.keys(names).length) onChange(renameSpeakers(movies, names), names);
     };
     el.querySelectorAll("[data-tab]").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === moviesTab); b.onclick = () => { moviesTab = b.dataset.tab; draw(); }; });
-    if (moviesTab === "map") return showMap(pane, movies, id => {
-      moviesTab = "cards"; draw();
-      const card = document.getElementById(`movie-${id}`);
-      if (card) { card.scrollIntoView({block: "center"}); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
+    if (moviesTab === "map") return showMap(pane, movies, id => { moviesTab = "cards"; draw(); flashCard(id); });
+    $(".order", el).onchange = ev => { stored("order", ev.target.value); draw(); $(".order", el).focus(); };
+    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange});
+    pane.querySelectorAll("[data-fix]").forEach(b => b.onclick = () => {
+      const i = Number(b.dataset.fix);
+      pickMovie(movies[i], async film => {
+        if (await onChange(replaceMovie(movies, i, film)) === false) return false;
+        flashCard(film.tmdb_id);
+      }, () => onChange(movies.filter((_, j) => j !== i)));
     });
-    pane.innerHTML = moviesHtml(movies, {removable});
     pane.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => onChange(movies.filter((_, i) => i !== Number(b.dataset.remove))));
   };
   draw();
 }
 
 // ---------- movie rendering
-function movieCard(m, {removable = false, index = 0} = {}) {
+const fixButton = (index, text) => `<button class="alt fix" data-fix="${index}">${text}</button>`;
+function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
   const poster = safeUrl(m.poster_url);
   const title = esc(m.title);
   const orig = m.original_title && m.original_title !== m.title ? `<div class="orig">${esc(m.original_title)}</div>` : "";
@@ -518,22 +747,23 @@ function movieCard(m, {removable = false, index = 0} = {}) {
       ${m.overview ? `<div class="overview">${esc(m.overview)}</div>` : ""}
       ${rows ? `<dl>${rows}</dl>` : ""}
       <div class="links">${links}</div>
+      ${fixable ? fixButton(index, "No es esta película") : ""}
     </div>
     ${removable ? `<button class="x" title="Quitar de la lista" data-remove="${index}">×</button>` : ""}
   </article>`;
 }
 
 function moviesHtml(movies, opts = {}) {
-  const ok = movies.map((m, i) => [m, i]).filter(([m]) => m.matched !== false);
-  const bad = movies.filter(m => m.matched === false);
+  const all = sorted(movies).map(m => [m, movies.indexOf(m)]);
+  const ok = all.filter(([m]) => m.matched !== false), bad = all.filter(([m]) => m.matched === false);
   let h = ok.map(([m, i]) => movieCard(m, {...opts, index: i})).join("") || `<p class="mute">No se encontraron películas.</p>`;
-  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(m => `<li>${esc(m.mentioned_as || m.title)} <span class="mute">— ${esc(m.context)}</span></li>`).join("")}</ul></div>`;
+  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li>${esc(m.mentioned_as || m.title)} <span class="mute">— ${esc(m.context)}</span>${opts.fixable ? `<br>${fixButton(i, "Identificar")}` : ""}</li>`).join("")}</ul></div>`;
   return h;
 }
 
 function csvFor(movies) {
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = movies.filter(m => m.matched !== false).map(m => [m.title, m.year || "", m.imdb_id || "", m.tmdb_id || ""].map(q).join(","));
+  const rows = sorted(movies).filter(m => m.matched !== false).map(m => [m.title, m.year || "", m.imdb_id || "", m.tmdb_id || ""].map(q).join(","));
   return ["Title,Year,imdbID,tmdbID", ...rows].join("\n");
 }
 function download(name, text, type = "text/csv") {
@@ -672,6 +902,7 @@ async function showNew() {
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
   }));
   $("#f").onsubmit = submitJob;
+  drawJob();
   if (me.user) { $("#byrow").hidden = true; $("#signed").innerHTML = `Lo firmarás como <b>${esc(nameOf(me.user))}</b> (<a href="/#/account">cambiar</a>).`; }
   $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
   try {
@@ -823,26 +1054,133 @@ async function submitJob(ev) {
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   st.textContent = ep ? "Empezando…" : "Subiendo…";
-  let job;
-  try { job = await api("/api/jobs", {method: "POST", body: form}); }
-  catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
-  stored("editKeys", JSON.stringify({...editKeys(), [job.id]: job.edit_key}));
+  if (length?.minutes) form.set("minutes", length.minutes);
+  try {
+    const {id, edit_key} = await upload("/api/jobs", form, pct => { if (!ep) st.textContent = pct < 100 ? `Subiendo… ${pct} %` : "Archivo subido. Empezando…"; });
+    st.textContent = "";
+    stored("editKeys", JSON.stringify({...editKeys(), [id]: edit_key}));
+    follow(id);
+    $("#prog")?.scrollIntoView({behavior: "smooth", block: "nearest"});
+  } catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; }
+}
+
+// fetch() can't tell how much has been sent
+function upload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path);
+    xhr.upload.onprogress = ev => ev.lengthComputable && onProgress(Math.floor(ev.loaded / ev.total * 100));
+    xhr.onerror = () => reject(new Error("Se cortó la conexión al enviar el episodio. Inténtalo de nuevo."));
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      xhr.status < 300 ? resolve(data) : reject(new Error(data.error || `Error ${xhr.status}`));
+    };
+    xhr.send(form);
+  });
+}
+
+// ---------- the running job. It is followed whatever page is open, and found again after a reload.
+let job = null; // {id, s: last answer, at: when it arrived, offline}
+const TITLE = document.title;
+const duration = s => {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+};
+const about = s => s < 60 ? "menos de 1 min" : s < 3600 ? `unos ${Math.ceil(s / 60)} min` : `unas ${duration(Math.ceil(s / 300) * 300)}`;
+
+function forget() { try { localStorage.removeItem("job"); } catch {} job = null; document.title = TITLE; }
+
+function follow(id) {
+  const mine = job = {id, s: null, at: Date.now()};
+  stored("job", id);
+  $("#note").hidden = true; // about the previous one
   const poll = async () => {
-    let s;
-    try { s = await api(`/api/jobs/${job.id}`); } catch (e) { s = {state: "running", status: "Reconectando…"}; }
-    if (!document.body.contains(st)) return; // user navigated away
-    st.textContent = s.status;
-    if (s.state === "running") return setTimeout(poll, 1500);
-    go.disabled = false;
-    if (s.state === "error") { st.className = "err"; if (s.cost) st.textContent += ` (${s.llm} ya gastó ${usd(s.cost)})`; return; }
-    moviesTab = "cards"; location.href = `/a/${job.id}`;
+    if (job !== mine) return;
+    try { mine.s = await api(`/api/jobs/${id}`); mine.at = Date.now(); mine.offline = false; }
+    catch { mine.offline = true; }
+    if (job !== mine) return;
+    if (!mine.s || mine.s.state === "running") { drawJob(); return setTimeout(poll, mine.offline ? 4000 : 1500); }
+    finishJob(mine);
   };
+  drawJob();
   poll();
+}
+
+async function finishJob({id, s}) {
+  let done = s.state === "done";
+  // A deploy starts a new server that doesn't know the job, but the old one may have finished and saved it.
+  if (s.lost) try { await api(`/api/analyses/${id}`); done = true; } catch {}
+  forget();
+  if (done && document.hidden) {
+    document.title = "✔ Listo · " + TITLE;
+    document.addEventListener("visibilitychange", () => { document.title = TITLE; }, {once: true});
+  }
+  if ($("#prog")) {
+    if (done) { location.href = `/a/${id}`; return; } // already saved: its own page
+    drawJob();
+    $("#st").className = "err";
+    $("#st").textContent = s.status + (s.cost ? ` (${s.llm} ya gastó ${usd(s.cost)})` : "");
+  } else { // reading something else: tell, don't interrupt
+    const note = $("#note");
+    note.hidden = false;
+    note.innerHTML = done ? `<b>Terminó el análisis${s.name ? ` de «${esc(s.name)}»` : ""}.</b> <a href="/a/${esc(id)}">Ver el resultado</a>`
+      : `<span class="err">El análisis no terminó: ${esc(s.status)}</span>`;
+  }
+}
+
+setInterval(() => { if (job?.s) drawJob(); }, 1000); // the clocks move between answers
+
+function drawJob() {
+  const box = $("#prog");
+  if (box) $("#go").disabled = !!job;
+  if (!job) { if (box) box.innerHTML = ""; return; }
+  const {s, at, offline} = job, p = s?.progress, since = (Date.now() - at) / 1000;
+  if (p?.eta != null) document.title = `${p.percent} % · ${TITLE}`;
+  if (!box) return;
+  if (!p) { box.innerHTML = `<div class="card mute">${offline ? "Sin conexión con el servidor. Reintentando…" : "Conectando con el proceso…"}</div>`; return; }
+  if (!$(".prog", box)) box.innerHTML = `<div class="card prog">
+      <div class="prog-h"><h2></h2><b></b></div>
+      <div class="bar" role="progressbar" aria-label="Progreso" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <p class="mute" id="jobst" role="status" style="margin:0"></p>
+      <dl class="facts"></dl><ul class="stages"></ul><p class="heard" hidden></p>
+      <p class="small mute" style="margin:12px 0 0">Puedes recargar o cerrar la página: el proceso sigue y, al terminar, queda guardado en <a href="/#/board">Episodios</a>.</p>
+    </div>`;
+  const waiting = p.eta == null, f = p.facts, active = p.stages.find(x => x.state === "active");
+  const elapsed = p.elapsed + since, eta = waiting ? null : Math.max(0, p.eta - since);
+  $("h2", box).textContent = s.name;
+  $(".prog-h b", box).textContent = waiting ? "" : `${p.percent} %`;
+  const bar = $(".bar", box);
+  bar.classList.toggle("wait", waiting); $("i", bar).style.width = `${p.percent}%`;
+  if (waiting) bar.removeAttribute("aria-valuenow"); else bar.setAttribute("aria-valuenow", p.percent);
+  const text = offline ? "Sin conexión con el servidor. Reintentando…"
+    : waiting && p.ahead ? `En cola: ${p.ahead === 1 ? "hay 1 episodio" : `hay ${p.ahead} episodios`} antes que este` : s.status;
+  if ($("#jobst").textContent !== text) $("#jobst").textContent = text;
+  const speed = active?.id === "transcribe" && active.done > .02 && f.audio_seconds ? f.audio_seconds * active.done / active.seconds : 0;
+  const num = v => v.toLocaleString("es");
+  $(".facts", box).innerHTML = [
+    ["Transcurrido", duration(elapsed)],
+    ["Falta", waiting ? "" : about(eta)],
+    ["Terminaría a las", waiting ? "" : new Date(Date.now() + eta * 1000).toLocaleTimeString("es", {hour: "2-digit", minute: "2-digit"})],
+    ["Duración del audio", f.audio_seconds && duration(f.audio_seconds)],
+    ["Velocidad", speed && `${speed.toLocaleString("es", {maximumFractionDigits: 1})}× tiempo real`],
+    ["Palabras", f.words && num(f.words)], ["Voces", f.voices], ["Películas", f.movies],
+    ["Gasto en IA", s.cost ? usd(s.cost) : ""], ["Modelo", s.llm],
+  ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
+  $(".stages", box).innerHTML = p.stages.map(x => {
+    const secs = x.state === "active" ? x.seconds + since : x.seconds;
+    const pct = x.state === "active" && x.done ? `${Math.round(x.done * 100)} % · ` : "";
+    return `<li class="${esc(x.state)}"><span aria-hidden="true">${{done: "✓", active: "▸", skipped: "–"}[x.state] || "·"}</span><span>${esc(x.name)}</span><span>${pct}${secs == null ? "" : duration(secs)}</span></li>`;
+  }).join("");
+  const heard = $(".heard", box);
+  heard.hidden = active?.id !== "transcribe" || !f.heard;
+  heard.textContent = f.heard ? `«…${f.heard}»` : "";
 }
 
 // ---------- analyses: one page each (/a/<id>), a board and a comparison
 const SOURCES = {link: "Desde un enlace", file: "Archivo de audio", text: "Transcripción ya hecha"};
-const duration = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
+const roughly = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
 const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Transcripción", c => c.whisper_model ? `Whisper ${c.whisper_model}` : SOURCES.text],
   ["IA", c => c.llm_name || c.llm],
@@ -850,8 +1188,8 @@ const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Versión de las instrucciones", c => c.version],
   ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
   ["Origen", c => SOURCES[c.source]],
-  ["Duración", c => duration((c.minutes || 0) * 60)],
-  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (duration(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
+  ["Duración", c => roughly((c.minutes || 0) * 60)],
+  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (roughly(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
 ];
 const byWhom = a => a.analyzed_by || "Anónimo";
 const fmtDay = d => d ? fmtDate(d + "T12:00:00") : "";
@@ -904,7 +1242,7 @@ async function showAnalysis(id) {
           patch.transcript = transcript.replace(/^(\[[\d:]+\] )([^:\n]{1,40})(?=: )/gm, (all, stamp, who) => Object.hasOwn(names, who) ? stamp + names[who] : all);
         }
         await change("PUT", patch); a.movies = movies; render();
-      } catch (e) { say(e.message, "err"); }
+      } catch (e) { say(e.message, "err"); return false; }
     }), editable);
     $("#copy").onclick = async () => {
       $("#link").select();
@@ -1066,7 +1404,7 @@ async function showList(id) {
         </div>
       </div><div id="movies"></div>`;
     mountMovies($("#movies"), list.movies, async movies => {
-      try { await save({movies}); list.movies = movies; render(); } catch (e) { $("#st").textContent = e.message; }
+      try { await save({movies}); list.movies = movies; render(); } catch (e) { $("#st").textContent = e.message; return false; }
     }, true);
     $("#csv").onclick = () => download(`${slug(list.name)}.csv`, csvFor(list.movies));
     $("#export").onclick = () => download(`${slug(list.name)}.json`, listFile(list), "application/json");
@@ -1102,7 +1440,7 @@ function route() {
   return showNew();
 }
 addEventListener("hashchange", route);
-api("/api/me").then(m => { me = m; drawNav(); }).catch(() => {}).finally(route);
+api("/api/me").then(m => { me = m; drawNav(); }).catch(() => {}).finally(() => { route(); if (stored("job")) follow(stored("job")); });
 </script>
 </body>
 </html>
