@@ -287,13 +287,31 @@ function mergeOpinions(opinions) { // one per person
 }
 // names: {old: new}. All at once, so two people can be swapped; also inside the sentences written about them.
 function renameSpeakers(movies, names) {
-  const olds = Object.keys(names).sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const olds = Object.keys(names);
   if (!olds.length) return movies;
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${olds.join("|")})(?![\\p{L}\\p{N}])`, "gu");
-  const text = t => t && String(t).replace(re, n => names[n]), who = n => Object.hasOwn(names, n) ? names[n] : n;
+  const quoted = t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), people = speakersOf(movies), titles = new Set(movies.flatMap(m => [m.title, m.original_title, m.mentioned_as]));
+  // Descriptions also use only the first or last name ("Fiora" for "Fiora Sargenti"). Those change too, unless
+  // they could be somebody else: another speaker, a movie, or part of a longer name ("Santiago Mitre").
+  const to = {...names}, patterns = olds.map(old => {
+    const rest = names[old].startsWith(old + " ") ? `(?!${quoted(names[old].slice(old.length))})` : ""; // "Santiago" -> "Santiago Calori"
+    return [old, quoted(old) + rest];
+  });
+  for (const old of olds) {
+    const parts = old.split(" "), words = names[old].split(" ");
+    if (parts.length < 2 || /^Voz \d+$/.test(old)) continue;
+    const whole = words.length < 2 || words[0].length < 3 || /^Voz \d+$/.test(names[old]);
+    parts.forEach((part, i) => {
+      if (part.length < 3 || !/^\p{Lu}/u.test(part) || titles.has(part) || Object.hasOwn(to, part) || people.some(p => p !== old && p.split(" ").includes(part))) return;
+      to[part] = whole ? names[old] : i ? words.at(-1) : words[0];
+      patterns.push([part, `${i ? "(?<!\\p{Lu}[\\p{L}.]* )" : ""}${quoted(part)}(?! \\p{Lu})`]);
+    });
+  }
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.sort(([a], [b]) => b.length - a.length).map(([, p]) => p).join("|")})(?![\\p{L}\\p{N}])`, "gu");
+  const text = t => t && String(t).replace(re, n => to[n]), who = n => Object.hasOwn(names, n) ? names[n] : n;
   return movies.map(m => ({...m, context: text(m.context),
     ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker)}))}),
     ...(m.opinions && {opinions: mergeOpinions(m.opinions.map(o => ({...o, speaker: who(o.speaker), says: text(o.says)})))}),
+    ...(m.themes && {themes: m.themes.map(t => ({...t, why: text(t.why)}))}),
     ...(m.relations && {relations: m.relations.map(l => ({...l, why: text(l.why)}))})}));
 }
 // Adds a new episode's movies to a saved list; one already there gains the new quotes, opinions and relations.
