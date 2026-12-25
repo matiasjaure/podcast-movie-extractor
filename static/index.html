@@ -880,7 +880,7 @@ function forget() { try { localStorage.removeItem("job"); } catch {} job = null;
 
 function follow(id) {
   const mine = job = {id, s: null, at: Date.now()};
-  remember("job", id);
+  stored("job", id);
   const poll = async () => {
     if (job !== mine) return;
     try { mine.s = await api(`/api/jobs/${id}`); mine.at = Date.now(); mine.offline = false; }
@@ -1225,7 +1225,7 @@ function route() {
   return showNew();
 }
 addEventListener("hashchange", route);
-api("/api/me").then(m => { me = m; drawNav(); }).catch(() => {}).finally(() => { route(); if (remembered("job")) follow(remembered("job")); });
+api("/api/me").then(m => { me = m; drawNav(); }).catch(() => {}).finally(() => { route(); if (stored("job")) follow(stored("job")); });
 </script>
 </body>
 </html>
