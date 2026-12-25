@@ -150,12 +150,33 @@ function csvFor(movies) {
   const rows = movies.filter(m => m.matched !== false).map(m => [m.title, m.year || "", m.imdb_id || "", m.tmdb_id || ""].map(q).join(","));
   return ["Title,Year,imdbID,tmdbID", ...rows].join("\n");
 }
-function download(name, text) {
+function download(name, text, type = "text/csv") {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], {type: "text/csv;charset=utf-8"}));
+  a.href = URL.createObjectURL(new Blob([text], {type: `${type};charset=utf-8`}));
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 const slug = s => (s || "lista").normalize("NFD").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "lista";
+
+// ---------- list files (export / import)
+const listFile = l => JSON.stringify({name: l.name, source: l.source || "", movies: l.movies}, null, 2);
+const ARRAY_FIELDS = ["genres", "countries", "directors", "writers", "cast"];
+// Keeps only the shapes movieCard() can render, so an odd file can't produce a list that fails to open.
+function cleanMovie(m) {
+  if (!m || typeof m !== "object" || Array.isArray(m) || !(m.title || m.mentioned_as)) throw new Error("contiene películas no válidas");
+  return Object.fromEntries(Object.entries(m).flatMap(([k, v]) => {
+    if (ARRAY_FIELDS.includes(k)) return Array.isArray(v) ? [[k, v.map(String)]] : [];
+    if (v && typeof v === "object") return [];
+    return [[k, k === "original_language" && v ? String(v) : v]];
+  }));
+}
+async function importList(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { throw new Error("no es un archivo JSON válido"); }
+  if (!data || !Array.isArray(data.movies)) throw new Error("no es una lista exportada desde esta app");
+  const name = (typeof data.name === "string" && data.name.trim()) || file.name.replace(/\.json$/i, "") || "Lista importada";
+  const source = typeof data.source === "string" ? data.source : "";
+  return (await api("/api/lists", {method: "POST", body: JSON.stringify({name: name.slice(0, 120), source, movies: data.movies.map(cleanMovie)})})).id;
+}
 
 // ---------- views
 const view = $("#view");
@@ -241,15 +262,30 @@ async function renderResult() {
   };
 }
 
-async function showLists() {
+async function showLists(errors = []) {
   view.innerHTML = `<p class="mute">Cargando…</p>`;
   try {
     const {lists} = await api("/api/lists");
-    view.innerHTML = lists.length
-      ? `<h2>Mis listas</h2><div class="lists">${lists.map(l => `<a class="listcard" href="#/lists/${esc(l.id)}">
+    view.innerHTML = `<div class="toolbar"><h2 style="margin:0;flex:1">Mis listas</h2>
+        <button class="alt" id="import">Importar lista</button><input type="file" id="impfile" accept=".json,application/json" multiple hidden></div>
+      <p id="impst" class="small err" role="status">${errors.map(esc).join("<br>")}</p>` + (lists.length
+      ? `<div class="lists">${lists.map(l => `<a class="listcard" href="#/lists/${esc(l.id)}">
           <div class="posters">${(l.posters || []).map(p => safeUrl(p)).filter(Boolean).map(p => `<img src="${esc(p)}" alt="" loading="lazy">`).join("")}</div>
           <b>${esc(l.name)}</b><span class="small mute">${l.count} películas · ${fmtDate(l.updated_at)}</span></a>`).join("")}</div>`
-      : `<div class="card"><p>Todavía no hay listas guardadas.</p><a class="btn" href="#/">Analizar un podcast</a></div>`;
+      : `<div class="card"><p>Todavía no hay listas guardadas.</p><a class="btn" href="#/">Analizar un podcast</a></div>`);
+    const input = $("#impfile");
+    $("#import").onclick = () => input.click();
+    input.onchange = async () => {
+      const files = [...input.files], ids = [], errs = [];
+      if (!files.length) return;
+      $("#import").disabled = true; $("#import").textContent = "Importando…";
+      for (const f of files) {
+        try { ids.push(await importList(f)); } catch (e) { errs.push(`«${f.name}»: ${e.message}`); }
+      }
+      if (location.hash !== "#/lists") return; // user navigated away
+      if (files.length === 1 && ids.length) location.hash = `#/lists/${ids[0]}`;
+      else showLists(errs);
+    };
   } catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
@@ -268,11 +304,13 @@ async function showList(id) {
         <div class="toolbar">
           <button id="csv">CSV para Letterboxd</button>
           <a class="btn alt" href="https://letterboxd.com/list/new/" target="_blank" rel="noopener">Letterboxd → Import</a>
+          <button class="alt" id="export">Exportar lista</button>
           <button class="danger" id="del">Borrar lista</button>
           <span id="st" class="small mute"></span>
         </div>
       </div>${moviesHtml(list.movies, {removable: true})}`;
     $("#csv").onclick = () => download(`${slug(list.name)}.csv`, csvFor(list.movies));
+    $("#export").onclick = () => download(`${slug(list.name)}.json`, listFile(list), "application/json");
     $("#rename").onclick = async () => {
       const name = $("#name").value.trim(); if (!name) return;
       try { await save({name}); list.name = name; $("#st").textContent = "Guardado"; } catch (e) { $("#st").textContent = e.message; }

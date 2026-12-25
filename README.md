@@ -65,6 +65,9 @@ The app listens on `$PORT`; health check: `/healthz`.
 | Cloudflare | SQLite inside the Worker's Durable Object (`worker/index.ts`). Browsing lists never wakes the container. |
 | Local / Docker | SQLite file `data/lists.db` (`DATA_DIR` to move it; mount it as a volume in Docker). |
 
+The two are separate. To move a list between them, open it and click **Exportar lista** (downloads a `.json` with all the
+movie details), then use **Mis listas → Importar lista** on the other one. Importing always creates a new list.
+
 API (same on both): `GET/POST /api/lists`, `GET/PUT/DELETE /api/lists/<id>`. A list is `{name, source, movies[]}`;
 each movie keeps the full details, so saved lists don't need TMDB to be displayed again.
 
