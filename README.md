@@ -5,9 +5,9 @@ Website that takes a Spanish podcast (**.mp3**, .m4a, .wav…), transcribes it, 
 TMDB rating, trailer and **IMDb** / **Letterboxd** / TMDB links.
 
 Each movie also shows **what the podcast says about it**: context, verbatim quotes with their minute and speaker, and a
-−1…+1 gauge of each person's opinion. Voices are told apart by sound; Claude then works out their names, mainly from the introductions at the start.
+−1…+1 gauge of each person's opinion. Voices are told apart by sound; the LLM then works out their names, mainly from the introductions at the start.
 Writing the names in the form ("Fio, Calo") helps, and they can be corrected afterwards under "Quiénes hablan". The **relationship map** links the movies through shared themes, shared people and direct relations
-(compared in the episode, influence, saga). Themes and relations come from Claude; shared people come from the TMDB credits,
+(compared in the episode, influence, saga). Themes and relations come from the LLM; shared people come from the TMDB credits,
 so lists saved by older versions still get a (simpler) map.
 
 Every finished analysis is **saved automatically** with its movies, map, transcript, author, date and settings:
@@ -19,7 +19,7 @@ Results can also be **saved as named lists** ("Mis listas"), reopened later, ren
 existing list, without duplicates), edited (remove movies) and exported as a CSV you can import into Letterboxd.
 
 ```
-audio ──faster-whisper (es) + sherpa-onnx (voices)──▶ transcript ──Claude──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
+audio ──faster-whisper (es) + sherpa-onnx (voices)──▶ transcript ──LLM──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
 ```
 
 Paste an episode link or upload the file. Links can be:
@@ -30,10 +30,17 @@ Paste an episode link or upload the file. Links can be:
 ## What you need
 | | Where | Cost |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | console.anthropic.com | a few cents per episode |
+| One of `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` | console.anthropic.com, aistudio.google.com, platform.openai.com, platform.deepseek.com | see the estimate in the form |
 | `TMDB_API_KEY` (v3 key or v4 read token) | themoviedb.org → Settings → API | free |
 
 Transcription runs inside the app (faster-whisper), no transcription API needed.
+
+### Choosing the LLM
+Pick a platform in the form (Anthropic, Google, OpenAI or DeepSeek); it then asks for that platform's key and offers its models, each with an estimated cost for the chosen episode (from its length), and
+shows the cost worked out from the tokens really used when it finishes. The models and their prices are in `static/llms.json`:
+**providers change prices, so update that file when they do** (`from` schedules a change, `over` is the price of long prompts,
+`half_off_peak` halves it outside DeepSeek's peak hours).
+The estimate is a rule of thumb (`estimate()` in `static/index.html`); expect half to double.
 
 ## Run locally
 ```bash
@@ -52,10 +59,13 @@ A small Worker (`worker/index.ts`) forwards every request to one **Cloudflare Co
 npm install
 npx wrangler login            # or export CLOUDFLARE_API_TOKEN=…
 npm run deploy                # needs Docker running: builds the image, pushes it, deploys the Worker
-# optional: keys on the server (otherwise each visitor types their own in the form)
-npx wrangler secret put ANTHROPIC_API_KEY
-npx wrangler secret put TMDB_API_KEY
+npx wrangler secret put TMDB_API_KEY         # recommended: the form stops asking for it
+npx wrangler secret put ANTHROPIC_API_KEY    # optional, see the warning below
+# same for GEMINI_API_KEY, OPENAI_API_KEY and DEEPSEEK_API_KEY
 ```
+- The form only asks for the keys that are not set on the server. Secrets are kept across deploys.
+- TMDB is free, with no daily cap (about 40 requests/s; the app sends them one at a time), so sharing that key is
+  low risk. Setting any LLM key lets anyone with the URL spend your credits.
 - The container sleeps after 30 min without requests. The first visit after that takes ~20 s to wake it up.
 - Each deploy gets a fresh container instance (named after the Worker version), so changes are live on the next
   request. A job that is running while you deploy finishes in the old instance and shows up on the board, but the page that
@@ -85,7 +95,7 @@ number of sign-ins, first and last one. Codes last 10 minutes, work once and all
 are sent per address, per IP and per day.
 
 ### Any Docker host (Render, Railway, Fly.io, VPS)
-Deploy the repo as a **Docker** service and set `ANTHROPIC_API_KEY` and `TMDB_API_KEY` as environment variables.
+Deploy the repo as a **Docker** service and set `TMDB_API_KEY` and the keys of the LLMs you use as environment variables.
 The app listens on `$PORT`; health check: `/healthz`.
 
 - **RAM**: Whisper `small` ≈ 1 GB, `medium` ≈ 2–3 GB, `large-v3` ≈ 4–5 GB.
@@ -94,8 +104,8 @@ The app listens on `$PORT`; health check: `/healthz`.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
 
-> ⚠️ Without accounts (see above), if the site is public and the keys are set on the server, anyone with the URL can spend your
-> Anthropic credits. Either keep the URL private, or leave the keys unset on the server so each visitor enters their own in the form.
+> ⚠️ Without accounts (see above), if the site is public and an LLM key is set on the server, anyone with the URL can spend your
+> credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
 
 ## Saved lists
 | Where it runs | Storage |
