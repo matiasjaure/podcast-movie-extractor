@@ -2,19 +2,27 @@
  * Cloudflare Worker in front of the Python app.
  *
  * - static/index.html is bundled in (a Text module, see wrangler.jsonc "rules") and served at "/".
- * - /api/config and /api/lists* are answered here, from the Durable Object's
- *   SQLite storage, so saved lists persist and browsing them never wakes the container.
+ * - /api/config, /api/lists* and /api/analyses* are answered here, from the Durable Object's
+ *   SQLite storage, so they persist and browsing them never wakes the container.
+ * - /a/<id> is the same page with the analysis' title and poster in its <head>, for link previews.
  * - Everything else (/api/jobs, /files, /api/check-keys) goes to a single container
  *   instance per deployed version, running the Flask app (see ../Dockerfile). One
  *   instance on purpose: jobs live in that process's memory and run one at a time.
  *
- * The lists API mirrors the Flask implementation in ../app.py (used locally).
+ * A finished job is copied from the container to storage by collect(): when the browser asks
+ * for its status or, if nobody does (closed tab), by an alarm.
+ *
+ * Accounts are in ./auth.ts. With sign-in on, anybody can look at analyses; everything else takes an account, and
+ * lists are private to theirs. The default export checks the session before anything reaches the container.
+ *
+ * The lists and analyses APIs mirror the Flask implementation in ../app.py (used locally, without accounts).
  */
 import { DurableObject } from "cloudflare:workers";
 import PAGE from "../static/index.html";
 import PROVIDERS from "../static/llms.json";
+import { Accounts, json, sha256, SIGN_IN, type AuthEnv, type User } from "./auth";
 
-interface Env {
+interface Env extends AuthEnv {
   APP: DurableObjectNamespace<App>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
   // Optional secrets (`wrangler secret put …`). The form asks visitors for whichever one is missing.
@@ -35,10 +43,8 @@ const MAX_MOVIES = 1000;
 const MAX_BYTES = 2_000_000;
 
 type Movie = Record<string, unknown>;
-type ListRow = { id: string; name: string; source: string; movies: string; created_at: string; updated_at: string };
-
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+type Job = { started: number; user: User | null };
+type ListRow = { id: string; name: string; source: string; movies: string; created_at: string; updated_at: string; owner: string };
 
 function validate(body: unknown, partial: boolean): { fields?: Record<string, string>; error?: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "JSON inválido" };
@@ -69,26 +75,95 @@ function summary(row: ListRow) {
   };
 }
 
+type Analysis = {
+  id: string; podcast: string; episode: string; episode_date: string; analyzed_by: string; config: string; movies: string;
+  movie_count: number; transcript: string; warning: string; edit_hash: string; created_at: string; owner: string;
+};
+const COLUMNS = ["id", "podcast", "episode", "episode_date", "analyzed_by", "config", "movies", "movie_count",
+  "transcript", "warning", "edit_hash", "created_at"] as const;
+const SUMMARY = "id, podcast, episode, episode_date, analyzed_by, config, movie_count, created_at, owner";
+const MAX_TRANSCRIPT = 900_000;
+const NO_ANALYSIS = "Análisis no encontrado. Puede que lo hayan borrado.";
+const JOB_CHECK_MS = 60_000;
+const JOB_MAX_MS = 24 * 60 * 60 * 1000;
+
+const matched = (movies: Movie[]) => movies.filter((m) => m.matched !== false);
+
+/** The fields an edit may change. */
+function validateAnalysis(body: unknown): { fields?: Record<string, string | number>; error?: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { error: "JSON inválido" };
+  const b = body as Record<string, unknown>;
+  const out: Record<string, string | number> = {};
+  for (const key of ["podcast", "episode", "analyzed_by"]) {
+    if (!(key in b)) continue;
+    const v = b[key];
+    if (typeof v !== "string" || v.length > MAX_NAME || (key === "episode" && !v.trim()))
+      return { error: `El episodio es obligatorio y cada dato puede tener hasta ${MAX_NAME} caracteres` };
+    out[key] = v.trim();
+  }
+  if ("movies" in b) {
+    const { fields, error } = validate({ movies: b.movies }, true);
+    if (error) return { error };
+    out.movies = fields!.movies;
+    out.movie_count = matched(b.movies as Movie[]).length;
+  }
+  if ("transcript" in b) {
+    if (typeof b.transcript !== "string" || b.transcript.length > MAX_TRANSCRIPT) return { error: "Transcripción no válida" };
+    out.transcript = b.transcript;
+  }
+  return Object.keys(out).length ? { fields: out } : { error: "No hay nada que cambiar" };
+}
+
+const PAGE_TITLE = "<title>Podcast → Películas</title>";
+const escapeHtml = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** What chat apps show when somebody pastes the link. */
+function shareTags(row: Pick<Analysis, "podcast" | "episode" | "movies">): string {
+  const movies = matched(JSON.parse(row.movies) as Movie[]);
+  const title = [row.episode, row.podcast].filter(Boolean).join(" · ");
+  const names = movies.slice(0, 5).map((m) => m.title).join(", ");
+  const poster = movies.find((m) => m.poster_url)?.poster_url;
+  const tags = [["og:type", "website"], ["og:title", title],
+    ["og:description", `${movies.length} películas: ${names}${movies.length > 5 ? "…" : ""}`], ...(poster ? [["og:image", poster]] : [])];
+  return `<title>${escapeHtml(title)}</title>` + tags.map(([k, v]) => `\n<meta property="${k}" content="${escapeHtml(v)}">`).join("");
+}
+
+const USER_HEADER = "x-signed-in-user"; // set by the default export only
+
 const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export class App extends DurableObject<Env> {
   private starting?: Promise<void>;
+  private accounts: Accounts;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS lists (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
       movies TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS analyses (
+      id TEXT PRIMARY KEY, podcast TEXT NOT NULL, episode TEXT NOT NULL, episode_date TEXT NOT NULL,
+      analyzed_by TEXT NOT NULL, config TEXT NOT NULL, movies TEXT NOT NULL, movie_count INTEGER NOT NULL,
+      transcript TEXT NOT NULL, warning TEXT NOT NULL, edit_hash TEXT NOT NULL, created_at TEXT NOT NULL,
+      owner TEXT NOT NULL DEFAULT '')`);
+    // Lists existed before accounts did.
+    if (!ctx.storage.sql.exec("SELECT 1 FROM pragma_table_info('lists') WHERE name = 'owner'").toArray().length)
+      ctx.storage.sql.exec("ALTER TABLE lists ADD COLUMN owner TEXT NOT NULL DEFAULT ''");
+    this.accounts = new Accounts(ctx.storage.sql, env);
   }
 
   private async lists(request: Request, id: string | undefined): Promise<Response> {
     const sql = this.ctx.storage.sql;
-    const find = () => sql.exec<ListRow>("SELECT * FROM lists WHERE id = ?", id).toArray()[0];
+    const user = await this.accounts.user(request);
+    if (this.accounts.enabled && !user) return json({ error: SIGN_IN }, 401);
+    // Lists without an owner were saved while the site had no accounts: only admins still see them.
+    const me = user?.id ?? "", other = user?.admin ? "" : me;
+    const find = () => sql.exec<ListRow>("SELECT * FROM lists WHERE id = ? AND owner IN (?, ?)", id, me, other).toArray()[0];
     const body = async () => request.json().catch(() => null);
 
     if (!id) {
       if (request.method === "GET") {
-        const rows = sql.exec<ListRow>("SELECT * FROM lists ORDER BY updated_at DESC").toArray();
+        const rows = sql.exec<ListRow>("SELECT * FROM lists WHERE owner IN (?, ?) ORDER BY updated_at DESC", me, other).toArray();
         return json({ lists: rows.map(summary) });
       }
       if (request.method === "POST") {
@@ -96,8 +171,8 @@ export class App extends DurableObject<Env> {
         if (error) return json({ error }, 400);
         const newId = crypto.randomUUID().replaceAll("-", "");
         const ts = now();
-        sql.exec("INSERT INTO lists (id, name, source, movies, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-          newId, fields!.name, fields!.source ?? "", fields!.movies, ts, ts);
+        sql.exec("INSERT INTO lists (id, name, source, movies, created_at, updated_at, owner) VALUES (?,?,?,?,?,?,?)",
+          newId, fields!.name, fields!.source ?? "", fields!.movies, ts, ts, me);
         return json({ id: newId }, 201);
       }
       return json({ error: "Método no permitido" }, 405);
@@ -105,7 +180,7 @@ export class App extends DurableObject<Env> {
 
     if (!find()) return json({ error: "Lista no encontrada" }, 404);
     if (request.method === "GET") {
-      const { movies, ...rest } = find()!;
+      const { movies, owner, ...rest } = find()!;
       return json({ ...rest, movies: JSON.parse(movies) });
     }
     if (request.method === "PUT") {
@@ -121,6 +196,92 @@ export class App extends DurableObject<Env> {
       return json({ ok: true });
     }
     return json({ error: "Método no permitido" }, 405);
+  }
+
+  // ---- analyses, in the "main" object (called by the objects that run containers)
+  saveAnalysis(row: Analysis, user: User | null): void {
+    if (user) row.analyzed_by = user.name; // signed with the account, not with what the form says
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO analyses (${COLUMNS.join(", ")}, owner) VALUES (${COLUMNS.map(() => "?").join(", ")}, ?)`,
+      ...COLUMNS.map((c) => row[c]), user?.id ?? "");
+  }
+
+  /** Who is asking: `open` means that the site has no accounts. */
+  async whoIs(cookie: string): Promise<{ open: boolean; user: User | null }> {
+    return { open: !this.accounts.enabled, user: await this.accounts.user(new Request("http://x/", { headers: { cookie } })) };
+  }
+
+  shareTags(id: string): string | null {
+    const row = this.ctx.storage.sql
+      .exec<Pick<Analysis, "podcast" | "episode" | "movies">>("SELECT podcast, episode, movies FROM analyses WHERE id = ?", id).toArray()[0];
+    return row ? shareTags(row) : null;
+  }
+
+  private async analyses(request: Request, id: string | undefined, transcript: boolean): Promise<Response> {
+    const sql = this.ctx.storage.sql;
+    const find = (columns: string) => sql.exec<Analysis>(`SELECT ${columns} FROM analyses WHERE id = ?`, id).toArray()[0];
+    const read = request.method === "GET";
+    const user = await this.accounts.user(request);
+    const mine = (row: Analysis) => !!user && (user.admin || row.owner === user.id);
+    const visible = ({ owner, ...row }: Analysis) => ({ ...row, config: JSON.parse(row.config), mine: mine({ owner } as Analysis) });
+    if (!id) {
+      if (!read) return json({ error: "Método no permitido" }, 405);
+      const rows = sql.exec<Analysis>(`SELECT ${SUMMARY} FROM analyses ORDER BY created_at DESC`).toArray();
+      return json({ analyses: rows.map(visible) });
+    }
+    const row = find(!read ? "edit_hash, owner" : transcript ? "transcript" : `${SUMMARY}, movies, warning`);
+    if (!row) return json({ error: NO_ANALYSIS }, 404);
+    if (read) return json(transcript ? row : { ...visible(row), movies: JSON.parse(row.movies) });
+    if (transcript || !["PUT", "DELETE"].includes(request.method)) return json({ error: "Método no permitido" }, 405);
+
+    if (!mine(row) && (await sha256(request.headers.get("X-Edit-Key") ?? "")) !== row.edit_hash)
+      return json({ error: "Solo lo puede cambiar quien hizo el análisis" }, 403);
+    if (request.method === "DELETE") {
+      sql.exec("DELETE FROM analyses WHERE id = ?", id);
+      return json({ ok: true });
+    }
+    const { fields, error } = validateAnalysis(await request.json().catch(() => null));
+    if (error) return json({ error }, 400);
+    if (row.owner && "analyzed_by" in fields!) return json({ error: "La firma es el nombre de la cuenta" }, 400);
+    const cols = Object.keys(fields!); // whitelisted by validateAnalysis()
+    sql.exec(`UPDATE analyses SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`, ...Object.values(fields!), id);
+    return json({ ok: true });
+  }
+
+  // ---- jobs, in the object that runs the container. "job:<id>" marks one whose result isn't stored yet.
+  private ask(path: string): Promise<Response> {
+    return this.container.getTcpPort(PORT).fetch(`http://container${path}`);
+  }
+
+  /** Copies a finished job's result to the main object. Throws if it can't, so that it is tried again. */
+  private async collect(id: string): Promise<void> {
+    const res = await this.ask(`/internal/analyses/${id}`);
+    if (!res.ok) throw new Error(`analysis ${id}: ${res.status}`);
+    const job = await this.ctx.storage.get<Job>(`job:${id}`);
+    await this.env.APP.getByName("main").saveAnalysis((await res.json()) as Analysis, job?.user ?? null);
+    await this.ctx.storage.delete(`job:${id}`);
+  }
+
+  private async watchJob(id: string, user: User | null): Promise<void> {
+    await this.ctx.storage.put<Job>(`job:${id}`, { started: Date.now(), user });
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + JOB_CHECK_MS);
+  }
+
+  async alarm(): Promise<void> {
+    const jobs = await this.ctx.storage.list<Job>({ prefix: "job:" });
+    for (const [key, { started }] of jobs) {
+      const id = key.slice(4);
+      try {
+        // Jobs live in the container's memory: once it stops or the job is too old, there is nothing to wait for.
+        const state = this.container.running && Date.now() - started < JOB_MAX_MS
+          ? ((await (await this.ask(`/api/jobs/${id}`)).json()) as { state: string }).state : "error";
+        if (state === "done") await this.collect(id);
+        else if (state === "error") await this.ctx.storage.delete(key);
+      } catch (err) {
+        console.error("job check failed", id, err);
+      }
+    }
+    if ((await this.ctx.storage.list({ prefix: "job:", limit: 1 })).size) await this.ctx.storage.setAlarm(Date.now() + JOB_CHECK_MS);
   }
 
   private get container(): Container {
@@ -159,8 +320,13 @@ export class App extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const account = await this.accounts.handle(request, url);
+    if (account) return account;
+    if (/^\/(auth|api\/(me|users|login|logout))(\/|$)/.test(url.pathname)) return json({ error: "No encontrado" }, 404);
     const m = url.pathname.match(/^\/api\/lists(?:\/([\w-]+))?\/?$/);
     if (m) return this.lists(request, m[1]);
+    const a = url.pathname.match(/^\/api\/analyses(?:\/([\w-]+)(\/transcript)?)?\/?$/);
+    if (a) return this.analyses(request, a[1], !!a[2]);
     if (url.pathname === "/api/config")
       return json({
         providers: PROVIDERS,
@@ -178,22 +344,53 @@ export class App extends DurableObject<Env> {
     } catch (err) {
       return new Response(`El servidor está arrancando, prueba de nuevo en un minuto. (${err})`, { status: 503 });
     }
+    const user = JSON.parse(decodeURIComponent(request.headers.get(USER_HEADER) ?? "null")) as User | null;
     const forwarded = new Request(`http://container${url.pathname}${url.search}`, request);
-    return this.container.getTcpPort(PORT).fetch(forwarded);
+    forwarded.headers.delete(USER_HEADER);
+    forwarded.headers.delete("cookie");
+    const res = await this.container.getTcpPort(PORT).fetch(forwarded);
+    const job = url.pathname.match(/^\/api\/jobs(?:\/(\w+))?$/);
+    if (job && res.ok) {
+      const data = (await res.clone().json()) as { id?: string; state?: string };
+      if (request.method === "POST" && data.id) await this.watchJob(data.id, user);
+      // The page only learns that a job is done once its result is stored.
+      else if (job[1] && data.state === "done" && (await this.ctx.storage.get(`job:${job[1]}`))) await this.collect(job[1]);
+    }
+    return res;
   }
 }
 
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const { pathname } = new URL(request.url);
-    if (request.method === "GET" && (pathname === "/" || pathname === "/index.html"))
-      return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
-    // Saved lists live in the "main" object's storage. The container runs in an object
+    const page = (html: string, status = 200) =>
+      new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
+    if (request.method === "GET" && (pathname === "/" || pathname === "/index.html")) return page(PAGE);
+    const shared = pathname.match(/^\/a\/([\w-]+)\/?$/);
+    if (shared) {
+      const tags = await env.APP.getByName("main").shareTags(shared[1]);
+      return tags === null ? page(PAGE, 404) : page(PAGE.replace(PAGE_TITLE, () => tags));
+    }
+    if (pathname.startsWith("/internal/")) return json({ error: "No encontrado" }, 404); // between here and the container
+    // Another site can't make a visitor's browser act here. (The session cookie is SameSite=Lax as well.)
+    const origin = request.headers.get("origin");
+    if (!["GET", "HEAD"].includes(request.method) && origin && origin !== new URL(request.url).origin)
+      return json({ error: "Origen no permitido" }, 403);
+
+    // Accounts, saved lists and analyses live in the "main" object's storage. The container runs in an object
     // named after the deployed version: a running container keeps its old image until
     // it goes idle, so this makes each deploy take effect on the next request. The
     // previous version's instance gets no more traffic and sleeps after IDLE_MS.
-    const lists = pathname.startsWith("/api/lists") || pathname === "/api/config";
-    const name = lists ? "main" : `app-${env.CF_VERSION_METADATA.id}`;
-    return env.APP.getByName(name).fetch(request);
+    const main = env.APP.getByName("main");
+    if (/^\/(auth|api\/(me|users|login|logout|lists|analyses|config))(\/|$)/.test(pathname)) return main.fetch(request);
+
+    const forwarded = new Request(request);
+    forwarded.headers.delete(USER_HEADER);
+    if (!(request.method === "GET" && pathname.startsWith("/api/jobs/"))) { // polled every second, and its id is a secret
+      const { open, user } = await main.whoIs(request.headers.get("cookie") ?? "");
+      if (!open && !user) return json({ error: SIGN_IN }, 401);
+      forwarded.headers.set(USER_HEADER, encodeURIComponent(JSON.stringify(user)));
+    }
+    return env.APP.getByName(`app-${env.CF_VERSION_METADATA.id}`).fetch(forwarded);
   },
 } satisfies ExportedHandler<Env>;

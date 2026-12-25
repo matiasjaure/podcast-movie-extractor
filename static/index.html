@@ -13,7 +13,9 @@ main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
 a{color:var(--acc)}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 header h1{margin:0;font-size:22px}
-nav{display:flex;gap:6px}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+nav a[hidden]{display:none}
+#nav-account{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 nav a{padding:7px 14px;border-radius:999px;text-decoration:none;color:var(--fg);background:var(--card)}
 nav a.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
 .card{background:var(--card);border-radius:12px;padding:18px;margin-bottom:16px}
@@ -21,7 +23,7 @@ nav a.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
 .drop{border:2px dashed var(--mute);border-radius:10px;padding:26px;text-align:center;cursor:pointer}
 .drop.over{border-color:var(--acc)}
 label{display:block;margin:12px 0 4px;color:var(--mute);font-size:13px}
-input[type=text],input[type=password],select{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:inherit;font:inherit}
+input[type=text],input[type=password],input[type=email],select{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:inherit;font:inherit}
 button,.btn{background:var(--acc);color:var(--acc-fg);border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
 .btn.alt,button.alt{background:transparent;color:var(--fg);border:1px solid var(--line)}
 button.danger{background:transparent;color:var(--err);border:1px solid var(--err)}
@@ -63,8 +65,8 @@ dt{color:var(--mute)} dd{margin:0}
 .tabs button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:600}
 .flash{outline:2px solid var(--acc);outline-offset:2px}
 /* The map is a night sky in both themes. */
-.sky{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4;
-  background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
+.sky,.mini{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4}
+.sky{background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
 .sky-map{overflow:auto;max-height:78vh;min-width:0}
 .sky svg{display:block;margin:auto}
 .sky-side{padding:16px;border-left:1px solid #ffffff1f;font-size:14px;overflow:auto;max-height:78vh}
@@ -125,6 +127,31 @@ dt{color:var(--mute)} dd{margin:0}
 .heard{font-style:italic;color:var(--mute);font-size:13px;margin:12px 0 0;min-height:40px}
 .pills input{accent-color:var(--acc);margin:0}
 h2{font-size:18px;margin:4px 0 12px}
+.login{max-width:480px;margin-left:auto;margin-right:auto}
+.google{display:flex;align-items:center;justify-content:center;gap:10px;background:#fff;color:#1f1f1f;border:1px solid #747775}
+.form2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.form2 label input{margin-top:4px;color:var(--fg)}
+.facts{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.show{margin:0 0 30px}
+.show>h2{display:flex;align-items:baseline;gap:10px;margin:0 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;align-items:start}
+.ep{background:var(--card);border-radius:12px;overflow:hidden}
+.ep .mini{display:block;height:180px;background:#0d1420;color:#9fb0c4;font-size:13px;text-decoration:none}
+.ep .mini svg{display:block;width:100%;height:100%}
+.ep .mini p{margin:0;height:100%;display:flex;align-items:center;justify-content:center;padding:0 20px;text-align:center}
+.ep .in{padding:14px}
+.ep h3{margin:0;font-size:16px;overflow-wrap:anywhere}
+.ep ul{list-style:none;margin:10px 0 0;padding:0}
+.ep li{border-top:1px solid var(--line);padding:9px 0;font-size:14px}
+.ep li:last-child{padding-bottom:0}
+.ep li a{font-weight:600}
+.cmp{width:100%;border-collapse:collapse;font-size:14px}
+.cmp th,.cmp td{text-align:left;padding:8px 10px 8px 0;border-top:1px solid var(--line);vertical-align:top}
+.cmp thead th{border-top:0}
+.cmp tbody th{font-weight:400;color:var(--mute)}
+.cmp tr.diff td{font-weight:600}
+.cmp .senti-bar{min-width:70px;margin:8px 8px 2px 0}
+@media(max-width:560px){.form2{grid-template-columns:1fr}}
 @media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
 </style>
 </head>
@@ -132,8 +159,9 @@ h2{font-size:18px;margin:4px 0 12px}
 <main>
 <header>
   <h1>🎬 Podcast → Películas</h1>
-  <nav><a href="#/" id="nav-new">Analizar</a><a href="#/lists" id="nav-lists">Mis listas</a></nav>
+  <nav><a href="/#/" id="nav-new">Analizar</a><a href="/#/board" id="nav-board">Episodios</a><a href="/#/lists" id="nav-lists">Mis listas</a><a href="/#/login" id="nav-account" hidden>Entrar</a></nav>
 </header>
+<p id="note" class="card" role="status" hidden></p>
 <div id="view"></div>
 </main>
 
@@ -147,6 +175,12 @@ h2{font-size:18px;margin:4px 0 12px}
     <p class="mute small" style="text-align:center;margin:12px 0">o sube el archivo</p>
     <div class="drop" id="drop">Arrastra el audio aquí o haz clic<br><span class="mute" id="fname"></span>
       <input type="file" id="file" name="file" accept=".mp3,.m4a,.wav,.ogg,.flac,audio/*,.txt" hidden></div>
+    <div class="form2">
+      <label>Podcast<input type="text" id="podcast" name="podcast" maxlength="120" list="podcasts" autocomplete="off" placeholder="Nombre del programa"></label>
+      <label>Episodio<input type="text" id="epname" name="episode_name" maxlength="120" autocomplete="off" placeholder="Título del episodio"></label>
+    </div><datalist id="podcasts"></datalist>
+    <div id="byrow"><label for="by">Tu nombre <span class="small">(para que se sepa quién lo analizó)</span></label>
+    <input type="text" id="by" name="analyzed_by" maxlength="120" autocomplete="name" placeholder="Opcional"></div>
     <label for="model">Modelo de transcripción</label>
     <select name="model" id="model">
       <option value="small">small (rápido)</option>
@@ -169,9 +203,9 @@ h2{font-size:18px;margin:4px 0 12px}
     <div id="tk-field" hidden><label for="tk">Clave de TMDB <span class="small">(themoviedb.org → Ajustes → API: «API Key» o «API Read Access Token»)</span></label>
     <input type="password" id="tk" name="tmdb_api_key" autocomplete="off" placeholder="eyJ… o 32 caracteres"></div>
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
+    <p class="small mute" style="margin-bottom:0">Al terminar, el resultado queda guardado en <a href="/#/board">Episodios</a>, con la transcripción, y lo puede ver cualquiera que entre a esta web. <span id="signed"></span></p>
   </form>
   <section id="prog"></section>
-  <section id="res"></section>
 </template>
 
 <script>
@@ -188,7 +222,11 @@ const api = async (path, opts = {}) => {
 const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("es", {day: "numeric", month: "short", year: "numeric"}) : "";
 const hm = min => min ? `${Math.floor(min / 60)} h ${min % 60} min` : "";
 
-let lastResult = null; // {name, movies, jobId}
+const stored = (key, value) => { // localStorage, which may be blocked
+  try { if (value === undefined) return localStorage.getItem(key) || ""; localStorage.setItem(key, value); } catch { return ""; }
+};
+// Whoever starts an analysis gets the key to edit it: {analysis id: key}
+const editKeys = () => { try { return JSON.parse(stored("editKeys")) || {}; } catch { return {}; } };
 let chosen = null; // episode picked from a link: {title, podcast, date, minutes, audio_url}
 
 // ---------- what the podcast says about a movie
@@ -442,20 +480,21 @@ function showMap(el, movies, openCard) {
   box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2; box.scrollTop = (box.scrollHeight - box.clientHeight) / 2;
 }
 
-// Cards / map switch, used for fresh results and for saved lists. `onChange(movies)` stores an edit.
+// Cards / map switch, used for analyses and saved lists. `onChange(movies, names)` stores an edit (`names`: people
+// renamed, {old: new}); without it nothing can be edited.
 let moviesTab = "cards";
 function mountMovies(el, movies, onChange, removable = false) {
   const draw = () => {
     const speakers = speakersOf(movies), unnamed = speakers.some(n => /^Voz \d+$/.test(n));
-    el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
-        <form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
-        <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>` : "") +
+    el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed && onChange ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
+        ${!onChange ? `<p class="small">Los nombres se deducen de la conversación. Los puede corregir quien hizo el análisis.</p></details>` : `<form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
+        <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>`}` : "") +
       `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button></div><div class="pane"></div>`;
     const pane = $(".pane", el), form = $(".voices form", el);
     if (form) form.onsubmit = ev => {
       ev.preventDefault();
       const names = Object.fromEntries([...form.querySelectorAll("input")].map(i => [i.dataset.old, i.value.trim()]).filter(([a, b]) => b && a !== b));
-      if (Object.keys(names).length) onChange(renameSpeakers(movies, names));
+      if (Object.keys(names).length) onChange(renameSpeakers(movies, names), names);
     };
     el.querySelectorAll("[data-tab]").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === moviesTab); b.onclick = () => { moviesTab = b.dataset.tab; draw(); }; });
     if (moviesTab === "map") return showMap(pane, movies, id => {
@@ -552,7 +591,82 @@ async function importList(file) {
 // ---------- views
 const view = $("#view");
 
+// ---------- accounts (only on the site that has them on: worker/auth.ts)
+let me = {login: false, user: null}; // {login: accounts are on, email, google: the methods available, user}
+const nameOf = user => user.name || user.email.split("@")[0];
+function drawNav() {
+  const a = $("#nav-account");
+  a.hidden = !me.login;
+  a.textContent = me.user ? nameOf(me.user) : "Entrar";
+  a.href = me.user ? "/#/account" : "/#/login";
+}
+function goAfterLogin() {
+  let next = "/#/";
+  try { next = sessionStorage.getItem("next") || next; sessionStorage.removeItem("next"); } catch {}
+  if (next.startsWith("/#")) { if (location.hash === next.slice(1)) route(); else location.hash = next.slice(1); }
+  else location.href = next;
+}
+// Shows the sign-in form in place of the view that needs an account. `why`: what it is for.
+function showLogin(why = "", error = "") {
+  if (!location.hash.startsWith("#/login")) try { sessionStorage.setItem("next", location.pathname + (location.hash || "#/")); } catch {}
+  view.innerHTML = `<div class="card login"><h2>Entrar</h2>${why ? `<p>${esc(why)}</p>` : ""}
+    ${me.google ? `<a class="btn google" href="/auth/google"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M45.1 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.7-2 5-4.4 6.6v5.5h7.1c4.2-3.8 6.6-9.5 6.6-16.1z"/><path fill="#34A853" d="M24 46c5.9 0 10.9-2 14.5-5.4l-7.1-5.5c-2 1.3-4.5 2.1-7.4 2.1-5.7 0-10.5-3.9-12.3-9H4.3v5.7C8 41.1 15.4 46 24 46z"/><path fill="#FBBC05" d="M11.7 28.2a13.2 13.2 0 0 1 0-8.4v-5.7H4.3a22 22 0 0 0 0 19.8z"/><path fill="#EA4335" d="M24 10.7c3.2 0 6.1 1.1 8.4 3.3l6.3-6.3C34.9 4.1 29.9 2 24 2 15.4 2 8 6.9 4.3 14.1l7.4 5.7c1.8-5.2 6.6-9.1 12.3-9.1z"/></svg>Continuar con Google</a>` : ""}
+    ${me.google && me.email ? `<p class="mute small" style="text-align:center;margin:12px 0">o con un código por email</p>` : ""}
+    ${me.email ? `<form id="mail"><label for="email">Email</label><div class="row"><input type="email" id="email" required maxlength="254" autocomplete="email" placeholder="tu@email.com"><button>Mandar código</button></div></form>
+      <form id="codef" hidden><label for="code">Código de 6 números</label><div class="row"><input type="text" id="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]{6,7}"><button>Entrar</button></div></form>` : ""}
+    <p id="loginst" class="small ${error ? "err" : "mute"}" role="status">${esc(error)}</p>
+    <p class="small mute" style="margin-bottom:0">Guardamos tu email, tu nombre y cuándo entraste. El email solo lo ve quien administra la web; tu nombre firma los análisis que hagas.</p></div>`;
+  if (!me.email) return;
+  const st = $("#loginst"), say = (text, cls = "mute") => { st.className = `small ${cls}`; st.textContent = text; };
+  let challenge = "";
+  const send = (form, f) => form.onsubmit = async ev => {
+    ev.preventDefault(); const b = $("button", form); b.disabled = true;
+    try { await f(); } catch (e) { say(e.message, "err"); }
+    b.disabled = false;
+  };
+  send($("#mail"), async () => {
+    const email = $("#email").value.trim();
+    say("Mandando…");
+    ({challenge} = await api("/api/login/code", {method: "POST", body: JSON.stringify({email})}));
+    say(`Te mandamos un código a ${email}. Puede tardar un minuto; mira también en spam.`);
+    $("button", $("#mail")).textContent = "Mandar otro"; $("button", $("#mail")).classList.add("alt");
+    $("#codef").hidden = false; $("#code").value = ""; $("#code").focus();
+  });
+  send($("#codef"), async () => {
+    me.user = (await api("/api/login", {method: "POST", body: JSON.stringify({challenge, code: $("#code").value})})).user;
+    drawNav();
+    if (me.user.name) goAfterLogin(); else askName();
+  });
+}
+function askName() {
+  view.innerHTML = `<div class="card login"><h2>¿Cómo te llamas?</h2><p>Es el nombre que verán los demás en tus análisis.</p>
+    <form id="namef" class="row"><input type="text" id="myname" required maxlength="60" autocomplete="name" aria-label="Nombre"><button>Guardar</button></form><p id="loginst" class="small err" role="status"></p></div>`;
+  $("#myname").focus();
+  $("#namef").onsubmit = async ev => { ev.preventDefault(); try { await saveName(); goAfterLogin(); } catch (e) { $("#loginst").textContent = e.message; } };
+}
+async function saveName() {
+  me.user = (await api("/api/me", {method: "PUT", body: JSON.stringify({name: $("#myname").value})})).user;
+  drawNav();
+}
+async function showAccount() {
+  if (!me.user) return showLogin();
+  view.innerHTML = `<div class="card login"><h2>Tu cuenta</h2><p class="mute">${esc(me.user.email)}</p>
+    <form id="namef"><label for="myname">Nombre con el que firmas los análisis nuevos</label><div class="row"><input type="text" id="myname" required maxlength="60" autocomplete="name" value="${esc(me.user.name)}"><button class="alt">Guardar</button></div></form>
+    <p id="loginst" class="small mute" role="status"></p><button class="danger" id="logout">Salir</button></div><div id="users"></div>`;
+  const st = $("#loginst"), attempt = f => async ev => { ev.preventDefault(); st.className = "small mute"; try { await f(); } catch (e) { st.className = "small err"; st.textContent = e.message; } };
+  $("#namef").onsubmit = attempt(async () => { await saveName(); st.textContent = "Guardado"; });
+  $("#logout").onclick = attempt(async () => { await api("/api/logout", {method: "POST"}); me.user = null; drawNav(); location.hash = "#/board"; });
+  if (!me.user.admin) return;
+  const box = $("#users");
+  try {
+    const {users} = await api("/api/users");
+    box.innerHTML = `<div class="card"><h2>${plural(users.length, "persona")} con cuenta</h2><div style="overflow-x:auto"><table class="cmp"><thead><tr>${["Nombre", "Email", "Entró por última vez", "Entradas", "Análisis", "Desde"].map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead>
+      <tbody>${users.map(u => `<tr><td>${esc(u.name || "—")}</td><td>${esc(u.email)}</td><td>${esc(fmtTime(u.last_login_at))}<br><span class="small mute">${u.last_method === "google" ? "con Google" : "con código"}</span></td><td>${esc(u.logins)}</td><td>${esc(u.analyses)}</td><td>${esc(fmtDate(u.created_at))}</td></tr>`).join("")}</tbody></table></div></div>`;
+  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
 async function showNew() {
+  if (me.login && !me.user) return showLogin("Para analizar un episodio hace falta una cuenta. El tablero de episodios se puede ver sin entrar.");
   view.replaceChildren($("#tpl-new").content.cloneNode(true));
   try { config = await api("/api/config"); } catch {}
   if (!$("#llm")) return; // user navigated away
@@ -562,7 +676,7 @@ async function showNew() {
   drop.onclick = () => file.click();
   file.onchange = () => {
     $("#fname").textContent = file.files[0]?.name || "";
-    if (file.files.length) { $("#link").value = ""; clearEpisodes(); }
+    if (file.files.length) { $("#link").value = ""; clearEpisodes(); $("#epname").value = file.files[0].name.replace(/\.\w+$/, "").slice(0, 120); }
     measureFile(file.files[0]);
   };
   clearEpisodes();
@@ -574,9 +688,13 @@ async function showNew() {
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
   }));
   $("#f").onsubmit = submitJob;
-  try { $("#sp").value = localStorage.getItem("speakers") || ""; } catch {}
   drawJob();
-  if (lastResult) renderResult();
+  if (me.user) { $("#byrow").hidden = true; $("#signed").innerHTML = `Lo firmarás como <b>${esc(nameOf(me.user))}</b> (<a href="/#/account">cambiar</a>).`; }
+  $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
+  try {
+    const names = [...new Set((await api("/api/analyses")).analyses.map(a => a.podcast).filter(Boolean))];
+    $("#podcasts").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
+  } catch {}
 }
 
 // ---------- LLM choice and what it will cost
@@ -601,17 +719,14 @@ function estimate(m, {minutes, chars}) {
   }, 0) / (price.half_off_peak && offPeak(new Date()) ? 2 : 1);
 }
 
-const remember = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
-const remembered = k => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
-
 function drawProviders() {
   $("#providers").innerHTML = config.providers.map(p =>
     `<label><input type="radio" name="provider" value="${esc(p.id)}"> ${esc(p.name)}</label>`).join("");
   $("#tk-field").hidden = !!config.keys_on_server.tmdb;
-  $("#providers").onchange = ev => { remember("provider", ev.target.value); pickProvider(ev.target.value); };
+  $("#providers").onchange = ev => { stored("provider", ev.target.value); pickProvider(ev.target.value); };
   $("#lk").oninput = () => { typedKeys[provider.id] = $("#lk").value; };
-  $("#llm").onchange = () => { remember(`llm-${provider.id}`, $("#llm").value); showCost(); };
-  pickProvider(remembered("provider"));
+  $("#llm").onchange = () => { stored(`llm-${provider.id}`, $("#llm").value); showCost(); };
+  pickProvider(stored("provider"));
 }
 
 function pickProvider(id) {
@@ -624,7 +739,7 @@ function pickProvider(id) {
   $("#lk-url").href = provider.key_url;
   $("#lk").value = typedKeys[id] || "";
   $("#llm").innerHTML = provider.models.map(m => `<option value="${esc(m.id)}"></option>`).join("");
-  const last = remembered(`llm-${id}`);
+  const last = stored(`llm-${id}`);
   $("#llm").value = provider.models.some(m => m.id === last) ? last : provider.models[0].id;
   showCost();
 }
@@ -693,8 +808,9 @@ async function findEpisodes() {
       <span>${esc(e.title)}<br><span class="small mute">${[e.podcast, e.date && fmtDate(e.date + "T12:00:00"), e.minutes && `${e.minutes} min`].filter(Boolean).map(esc).join(" · ")}</span></span>
     </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
   };
-  if (single) choose(eps[0]);
-  list.onchange = ev => { choose(eps[Number(ev.target.value)]); clearError(); };
+  const pick = e => { choose(e); $("#epname").value = e.title.slice(0, 120); $("#podcast").value = e.podcast.slice(0, 120); clearError(); };
+  if (single) pick(eps[0]);
+  list.onchange = ev => pick(eps[Number(ev.target.value)]);
   if ($("#epfilter")) {
     $("#epfilter").oninput = ev => draw(ev.target.value);
     $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
@@ -714,9 +830,9 @@ async function submitJob(ev) {
   if (config.providers.length && !provider) { st.className = "err"; st.textContent = "Elige qué IA quieres usar"; return; }
   const form = new FormData($("#f"));
   form.delete("provider"); form.delete("ep");
-  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_name", ep.title); }
-  try { localStorage.setItem("speakers", $("#sp").value.trim()); } catch {}
-  $("#res").innerHTML = ""; lastResult = null; go.disabled = true; st.className = "mute";
+  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_date", ep.date || ""); if (!form.get("episode_name").trim()) form.set("episode_name", ep.title); }
+  stored("speakers", $("#sp").value.trim()); stored("analyzedBy", $("#by").value.trim());
+  go.disabled = true; st.className = "mute";
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
   const keys = new FormData();
@@ -726,8 +842,9 @@ async function submitJob(ev) {
   st.textContent = ep ? "Empezando…" : "Subiendo…";
   if (length?.minutes) form.set("minutes", length.minutes);
   try {
-    const {id} = await upload("/api/jobs", form, pct => { if (!ep) st.textContent = pct < 100 ? `Subiendo… ${pct} %` : "Archivo subido. Empezando…"; });
+    const {id, edit_key} = await upload("/api/jobs", form, pct => { if (!ep) st.textContent = pct < 100 ? `Subiendo… ${pct} %` : "Archivo subido. Empezando…"; });
     st.textContent = "";
+    stored("editKeys", JSON.stringify({...editKeys(), [id]: edit_key}));
     follow(id);
     $("#prog")?.scrollIntoView({behavior: "smooth", block: "nearest"});
   } catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; }
@@ -776,20 +893,26 @@ function follow(id) {
   poll();
 }
 
-function finishJob({id, s}) {
+async function finishJob({id, s}) {
+  let done = s.state === "done";
+  // A deploy starts a new server that doesn't know the job, but the old one may have finished and saved it.
+  if (s.lost) try { await api(`/api/analyses/${id}`); done = true; } catch {}
   forget();
-  if (s.state === "done") {
-    lastResult = {name: s.name, movies: s.movies, jobId: id, warning: s.warning, cost: s.cost, llm: s.llm, seconds: s.progress?.elapsed};
-    if (document.hidden) {
-      document.title = "✔ Listo · " + TITLE;
-      document.addEventListener("visibilitychange", () => { document.title = TITLE; }, {once: true});
-    }
+  if (done && document.hidden) {
+    document.title = "✔ Listo · " + TITLE;
+    document.addEventListener("visibilitychange", () => { document.title = TITLE; }, {once: true});
   }
-  if (!$("#prog")) return; // on another page; the result shows up when coming back
-  drawJob();
-  if (s.state === "done") return renderResult();
-  $("#st").className = "err";
-  $("#st").textContent = s.status + (s.cost ? ` (${s.llm} ya gastó ${usd(s.cost)})` : "");
+  if ($("#prog")) {
+    if (done) { location.href = `/a/${id}`; return; } // already saved: its own page
+    drawJob();
+    $("#st").className = "err";
+    $("#st").textContent = s.status + (s.cost ? ` (${s.llm} ya gastó ${usd(s.cost)})` : "");
+  } else { // reading something else: tell, don't interrupt
+    const note = $("#note");
+    note.hidden = false;
+    note.innerHTML = done ? `<b>Terminó el análisis${s.name ? ` de «${esc(s.name)}»` : ""}.</b> <a href="/a/${esc(id)}">Ver el resultado</a>`
+      : `<span class="err">El análisis no terminó: ${esc(s.status)}</span>`;
+  }
 }
 
 setInterval(() => { if (job?.s) drawJob(); }, 1000); // the clocks move between answers
@@ -807,7 +930,7 @@ function drawJob() {
       <div class="bar" role="progressbar" aria-label="Progreso" aria-valuemin="0" aria-valuemax="100"><i></i></div>
       <p class="mute" id="jobst" role="status" style="margin:0"></p>
       <dl class="facts"></dl><ul class="stages"></ul><p class="heard" hidden></p>
-      <p class="small mute" style="margin:12px 0 0">Puedes recargar la página o ir a «Mis listas»: el proceso sigue. No la cierres mucho rato, porque sin nadie mirando el servidor puede apagarse.</p>
+      <p class="small mute" style="margin:12px 0 0">Puedes recargar o cerrar la página: el proceso sigue y, al terminar, queda guardado en <a href="/#/board">Episodios</a>.</p>
     </div>`;
   const waiting = p.eta == null, f = p.facts, active = p.stages.find(x => x.state === "active");
   const elapsed = p.elapsed + since, eta = waiting ? null : Math.max(0, p.eta - since);
@@ -840,47 +963,184 @@ function drawJob() {
   heard.textContent = f.heard ? `«…${f.heard}»` : "";
 }
 
-async function renderResult() {
-  const r = lastResult, res = $("#res");
-  let lists = [];
-  try { lists = (await api("/api/lists")).lists; } catch {}
-  const n = r.movies.filter(m => m.matched !== false).length;
-  res.innerHTML = `<div class="card">
-      <h2>${n} película${n === 1 ? "" : "s"} encontrada${n === 1 ? "" : "s"}</h2>
-      <div class="row">
-        <select id="dest"><option value="">➕ Nueva lista</option>${lists.map(l => `<option value="${esc(l.id)}">Añadir a «${esc(l.name)}» (${l.count})</option>`).join("")}</select>
-        <input type="text" id="lname" maxlength="120" value="${esc(r.name)}" placeholder="Nombre de la lista">
-        <button id="save">Guardar lista</button>
-      </div>
-      <p class="row small" style="margin-top:12px">
-        <button class="alt" id="csv">CSV para Letterboxd</button>
-        ${r.jobId ? `<a class="btn alt" href="/files/${esc(r.jobId)}/transcript.txt">Transcripción</a>` : ""}
-        <span id="savest" class="mute"></span>
-      </p>
-      ${r.cost ? `<p class="small mute">Costo de ${esc(r.llm)}: ${usd(r.cost)}${r.seconds ? ` · Tardó ${duration(r.seconds)}` : ""}</p>` : ""}
-      ${r.warning ? `<p class="small err">${esc(r.warning)}</p>` : ""}
-    </div><div id="movies"></div>`;
-  const show = () => mountMovies($("#movies"), r.movies, movies => { r.movies = movies; show(); });
-  show();
-  $("#dest").onchange = () => $("#lname").hidden = !!$("#dest").value;
-  $("#csv").onclick = () => download(`${slug(r.name)}.csv`, csvFor(r.movies));
-  $("#save").onclick = async () => {
-    const savest = $("#savest"), dest = $("#dest").value;
-    $("#save").disabled = true;
-    try {
-      let id = dest;
+// ---------- analyses: one page each (/a/<id>), a board and a comparison
+const SOURCES = {link: "Desde un enlace", file: "Archivo de audio", text: "Transcripción ya hecha"};
+const roughly = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
+const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
+  ["Transcripción", c => c.whisper_model ? `Whisper ${c.whisper_model}` : SOURCES.text],
+  ["IA", c => c.llm_name || c.llm],
+  ["Costo de la IA", c => typeof c.cost === "number" ? usd(c.cost) : ""],
+  ["Versión de las instrucciones", c => c.version],
+  ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
+  ["Origen", c => SOURCES[c.source]],
+  ["Duración", c => roughly((c.minutes || 0) * 60)],
+  ["Tiempo de proceso", c => c.seconds === undefined ? "" : (roughly(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
+];
+const byWhom = a => a.analyzed_by || "Anónimo";
+const fmtDay = d => d ? fmtDate(d + "T12:00:00") : "";
+const fmtTime = iso => new Date(iso).toLocaleString("es", {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"});
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const sameText = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+async function showAnalysis(id) {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  const url = `/api/analyses/${encodeURIComponent(id)}`, key = editKeys()[id] || "", visitor = me.login && !me.user;
+  let a, lists = [];
+  try { a = await api(url); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p><a href="/#/board">← Episodios</a>`; return; }
+  if (!visitor) try { lists = (await api("/api/lists")).lists; } catch {}
+  const editable = !!key || !!a.mine;
+  const change = (method, body) => api(url, {method, body: body && JSON.stringify(body), headers: {"Content-Type": "application/json", "X-Edit-Key": key}});
+  moviesTab = buildGraph(a.movies).nodes.size ? "map" : "cards";
+  const render = () => {
+    const link = `${location.origin}/a/${id}`;
+    view.innerHTML = `<p><a href="/#/board">← Episodios</a></p>
+      <div class="card">
+        <h2 style="margin-bottom:2px">${esc(a.episode)}</h2>
+        <p class="mute" style="margin:0">${[a.podcast, fmtDay(a.episode_date), plural(a.movies.filter(m => m.matched !== false).length, "película")].filter(Boolean).map(esc).join(" · ")}</p>
+        <p style="margin:10px 0 0">Analizado por <b>${esc(byWhom(a))}</b> el ${esc(fmtTime(a.created_at))}</p>
+        ${a.warning ? `<p class="small err">${esc(a.warning)}</p>` : ""}
+        <div class="toolbar"><input type="text" id="link" readonly value="${esc(link)}" aria-label="Enlace para compartir"><button id="copy">Copiar enlace</button></div>
+        <div class="toolbar">
+          <button class="alt" id="csv">CSV para Letterboxd</button><button class="alt" id="txt">Transcripción</button>
+          <span id="st" class="small mute" role="status"></span>
+        </div>
+        <details><summary>Configuración</summary><dl>${CONFIG_ROWS.map(([k, f]) => [k, f(a.config)]).filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>
+        <details><summary>Guardar en una lista</summary>${visitor ? `<p><a href="#" id="enter">Entra</a> para guardarlo en tus listas.</p></details>` : `<div class="row" style="margin-top:8px">
+          <select id="dest" aria-label="Lista"><option value="">➕ Nueva lista</option>${lists.map(l => `<option value="${esc(l.id)}">Añadir a «${esc(l.name)}» (${l.count})</option>`).join("")}</select>
+          <input type="text" id="lname" maxlength="120" value="${esc(a.episode)}" aria-label="Nombre de la lista">
+          <button class="alt" id="save">Guardar lista</button></div></details>`}
+        ${editable ? `<details><summary>Editar o borrar</summary><form id="about">
+          <div class="form2"><label>Podcast<input type="text" name="podcast" maxlength="120" value="${esc(a.podcast)}"></label>
+          <label>Episodio<input type="text" name="episode" maxlength="120" required value="${esc(a.episode)}"></label>
+          ${me.login ? "" : `<label>Analizado por<input type="text" name="analyzed_by" maxlength="120" value="${esc(a.analyzed_by)}"></label>`}</div>
+          <p class="row"><button class="alt">Guardar cambios</button><button type="button" class="danger" id="del">Borrar análisis</button></p>
+          <p class="small">${a.mine ? "Solo lo puede cambiar quien hizo el análisis, desde su cuenta." : "Solo se puede desde este navegador, que es el que hizo el análisis."}</p></form></details>` : ""}
+      </div><div id="movies"></div>`;
+    const st = $("#st"), say = (text, cls = "mute") => { st.className = `small ${cls}`; st.textContent = text; };
+    const attempt = f => async ev => { ev?.preventDefault(); try { await f(ev); } catch (e) { say(e.message, "err"); } };
+    mountMovies($("#movies"), a.movies, editable && (async (movies, names) => {
+      try {
+        const patch = {movies};
+        if (names) { // the labels of the transcript too
+          const {transcript} = await api(`${url}/transcript`);
+          patch.transcript = transcript.replace(/^(\[[\d:]+\] )([^:\n]{1,40})(?=: )/gm, (all, stamp, who) => Object.hasOwn(names, who) ? stamp + names[who] : all);
+        }
+        await change("PUT", patch); a.movies = movies; render();
+      } catch (e) { say(e.message, "err"); }
+    }), editable);
+    $("#copy").onclick = async () => {
+      $("#link").select();
+      try { await navigator.clipboard.writeText(link); say("Enlace copiado"); } catch { say("Copia el enlace seleccionado"); }
+    };
+    $("#csv").onclick = () => download(`${slug(a.episode)}.csv`, csvFor(a.movies));
+    $("#txt").onclick = attempt(async () => download(`${slug(a.episode)}.txt`, (await api(`${url}/transcript`)).transcript, "text/plain"));
+    if (visitor) $("#enter").onclick = ev => { ev.preventDefault(); try { sessionStorage.setItem("next", location.pathname); } catch {} location.href = "/#/login"; };
+    else $("#dest").onchange = () => $("#lname").hidden = !!$("#dest").value;
+    if (!visitor) $("#save").onclick = attempt(async () => {
+      let dest = $("#dest").value;
       if (dest) {
         const cur = await api(`/api/lists/${dest}`);
-        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: mergeMovies(cur.movies, r.movies)})});
-      } else {
-        id = (await api("/api/lists", {method: "POST", body: JSON.stringify({name: $("#lname").value.trim() || r.name, source: r.name, movies: r.movies})})).id;
-      }
-      location.hash = `#/lists/${id}`;
-    } catch (e) { savest.className = "err"; savest.textContent = e.message; $("#save").disabled = false; }
+        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: mergeMovies(cur.movies, a.movies)})});
+      } else dest = (await api("/api/lists", {method: "POST", body: JSON.stringify({name: $("#lname").value.trim() || a.episode, source: a.episode, movies: a.movies})})).id;
+      location.href = `/#/lists/${dest}`;
+    });
+    if (!editable) return;
+    $("#about").onsubmit = attempt(async ev => {
+      const data = Object.fromEntries(new FormData(ev.target));
+      await change("PUT", data); Object.assign(a, data); render(); $("#st").textContent = "Guardado";
+    });
+    $("#del").onclick = attempt(async () => {
+      const b = $("#del");
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
+      await change("DELETE"); location.href = "/#/board";
+    });
   };
+  render();
+}
+
+// The map without labels, as a thumbnail.
+function miniMap(movies) {
+  const {nodes, edges} = buildGraph(movies);
+  if (!nodes.size) return `<p>Sin relaciones entre sus películas</p>`;
+  layout(nodes, edges, 1.5);
+  const P = [...nodes.values()], pad = 44, xs = P.map(p => p.x), ys = P.map(p => p.y);
+  const x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
+  const line = e => { const a = nodes.get(e.a), b = nodes.get(e.b); return `<path d="M${a.x.toFixed()} ${a.y.toFixed()}L${b.x.toFixed()} ${b.y.toFixed()}" stroke="${e.type === "film" ? "#e8eef6" : e.type === "theme" ? "#00a888" : "#d28e05"}" stroke-width="2.5" opacity=".6"/>`; };
+  const dot = p => {
+    const at = `transform="translate(${p.x.toFixed()} ${p.y.toFixed()})"`;
+    if (p.type !== "film") return `<circle ${at} r="8" fill="${p.type === "theme" ? "#00a888" : "#d28e05"}"/>`;
+    const poster = safeUrl(p.movie.poster_url), v = p.movie.sentiment;
+    return `<g ${at}><circle r="30" fill="#1b2738"/>${poster ? `<image href="${esc(poster)}" x="-28" y="-34" width="56" height="84" preserveAspectRatio="xMidYMin slice" style="clip-path:circle(28px at 28px 34px)"/>` : ""}
+      <circle r="30" fill="none" stroke-width="5" style="stroke:${typeof v === "number" ? ringColor(v) : "var(--mid)"}"/></g>`;
+  };
+  return `<svg viewBox="${x0} ${y0} ${Math.max(...xs) + pad - x0} ${Math.max(...ys) + pad - y0}" aria-hidden="true">${edges.map(line).join("")}${P.map(dot).join("")}</svg>`;
+}
+
+// [{podcast, episodes: [[analysis, …], …]}]: newest first, and the ones without a podcast at the end.
+function groupAnalyses(analyses) {
+  const shows = new Map();
+  for (const a of analyses) {
+    const k = sameText(a.podcast), e = sameText(a.episode);
+    if (!shows.has(k)) shows.set(k, {podcast: a.podcast, episodes: new Map()});
+    const eps = shows.get(k).episodes;
+    eps.set(e, [...(eps.get(e) || []), a]);
+  }
+  const when = as => as.find(a => a.episode_date)?.episode_date || as[0].created_at.slice(0, 10);
+  return [...shows].sort(([a], [b]) => !a - !b).map(([, s]) => ({podcast: s.podcast, episodes: [...s.episodes.values()].sort((a, b) => when(b).localeCompare(when(a)))}));
+}
+
+async function showBoard() {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  let shows;
+  try { shows = groupAnalyses((await api("/api/analyses")).analyses); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (location.hash !== "#/board") return; // user navigated away
+  if (!shows.length) { view.innerHTML = `<div class="card"><p>Todavía no hay episodios analizados. Cada análisis que termine aparecerá aquí.</p><a class="btn" href="/#/">Analizar un podcast</a></div>`; return; }
+  const row = a => `<li><a href="/a/${esc(a.id)}">${esc(byWhom(a))}</a> <span class="mute">· ${esc(fmtDate(a.created_at))}</span><br>
+    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? `Whisper ${a.config.whisper_model}` : SOURCES.text, a.config.llm_name, (a.config.speakers || []).length && "nombres indicados"].filter(Boolean).map(esc).join(" · ")}</span></li>`;
+  view.innerHTML = shows.map(s => `<section class="show"><h2>${esc(s.podcast || "Sin podcast indicado")}<span class="small mute" style="font-weight:400">${plural(s.episodes.length, "episodio")}</span></h2>
+    <div class="board">${s.episodes.map(as => `<article class="ep"><a class="mini" href="/a/${esc(as[0].id)}" data-mini="${esc(as[0].id)}" aria-label="Ver el mapa de ${esc(as[0].episode)}"></a>
+      <div class="in"><h3>${esc(as[0].episode)}</h3>${as.some(a => a.episode_date) ? `<span class="small mute">Publicado el ${esc(fmtDay(as.find(a => a.episode_date).episode_date))}</span>` : ""}
+      <ul>${as.map(row).join("")}</ul>${as.length > 1 ? `<a class="btn alt" style="margin-top:12px" href="/#/compare/${esc(as[0].id)}/${esc(as[1].id)}">Comparar los ${as.length} análisis</a>` : ""}</div></article>`).join("")}</div></section>`).join("");
+  // Each thumbnail needs the whole analysis, so it is only loaded when it is about to be seen.
+  const seen = new IntersectionObserver(items => items.filter(i => i.isIntersecting).forEach(async ({target}) => {
+    seen.unobserve(target);
+    try { target.innerHTML = miniMap((await api(`/api/analyses/${target.dataset.mini}`)).movies); }
+    catch { target.innerHTML = `<p>No se pudo cargar el mapa</p>`; }
+  }), {rootMargin: "300px"});
+  view.querySelectorAll("[data-mini]").forEach(el => seen.observe(el));
+}
+
+async function showCompare(idA, idB) {
+  view.innerHTML = `<p class="mute">Cargando…</p>`;
+  let a, b, all;
+  try { [a, b, {analyses: all}] = await Promise.all([api(`/api/analyses/${idA}`), api(`/api/analyses/${idB}`), api("/api/analyses")]); }
+  catch (e) { view.innerHTML = `<p class="err">${esc(e.message)}</p><a href="/#/board">← Episodios</a>`; return; }
+  const same = x => sameText(x.podcast) === sameText(a.podcast) && sameText(x.episode) === sameText(a.episode);
+  const options = all.filter(x => same(x) || x.id === b.id);
+  const pick = (id, chosen, label) => `<select id="${id}" aria-label="${label}">${options.map(x => `<option value="${esc(x.id)}" ${x.id === chosen.id ? "selected" : ""}>${esc(byWhom(x))} · ${esc(fmtTime(x.created_at))}</option>`).join("")}</select>`;
+  const found = x => new Map(x.movies.filter(m => m.matched !== false).map(m => [m.tmdb_id || m.title, m]));
+  const A = found(a), B = found(b), ids = [...new Set([...A.keys(), ...B.keys()])];
+  const both = ids.filter(i => A.has(i) && B.has(i)), onlyA = ids.filter(i => !B.has(i)), onlyB = ids.filter(i => !A.has(i));
+  const opinion = m => !m ? `<span class="mute">No la encontró</span>` : typeof m.sentiment === "number" ? `${signed(clampScore(m.sentiment))} · ${sentimentLabel(clampScore(m.sentiment))}${gauge(clampScore(m.sentiment))}` : `<span class="mute">Sin opinión</span>`;
+  const graph = x => { const g = buildGraph(x.movies); return `${plural([...g.nodes.values()].filter(n => n.type === "theme").length, "tema")} en común, ${plural(g.edges.filter(e => e.type === "film").length, "relación directa", "relaciones directas")}`; };
+  const facts = [["Películas", x => String(found(x).size)], ["Mapa", graph], ["Quiénes hablan", x => speakersOf(x.movies).join(", ")], ...CONFIG_ROWS.map(([k, f]) => [k, x => f(x.config)])]
+    .map(([k, f]) => [k, f(a) || "—", f(b) || "—"]);
+  const table = (rows, first) => `<table class="cmp"><thead><tr><th scope="col">${first}</th><th scope="col">${esc(byWhom(a))}${byWhom(a) === byWhom(b) ? " (1)" : ""}</th><th scope="col">${esc(byWhom(b))}${byWhom(a) === byWhom(b) ? " (2)" : ""}</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const titles = ids => [...ids].map(i => `<tr><th scope="row" style="color:var(--fg)">${esc((A.get(i) || B.get(i)).title)}</th><td>${opinion(A.get(i))}</td><td>${opinion(B.get(i))}</td></tr>`).join("");
+  view.innerHTML = `<p><a href="/#/board">← Episodios</a></p>
+    <div class="card"><h2 style="margin-bottom:2px">${esc(a.episode)}</h2><p class="mute" style="margin:0 0 12px">${esc(a.podcast)}</p>
+      <div class="row">${pick("cmpa", a, "Primer análisis")}${pick("cmpb", b, "Segundo análisis")}</div>
+      <p>Coinciden en <b>${plural(both.length, "película")}</b>. ${onlyA.length || onlyB.length ? `Solo en el primero: <b>${onlyA.length}</b>. Solo en el segundo: <b>${onlyB.length}</b>.` : "Encontraron las mismas."}</p>
+      <p class="row"><a class="btn alt" href="/a/${esc(a.id)}">Ver el primero</a><a class="btn alt" href="/a/${esc(b.id)}">Ver el segundo</a></p></div>
+    <div class="card"><h2>Configuración y resultado</h2>${table(facts.map(([k, x, y]) => `<tr ${x !== y ? `class="diff"` : ""}><th scope="row">${k}</th><td>${esc(x)}</td><td>${esc(y)}</td></tr>`).join(""), "En negrita, lo distinto")}</div>
+    <div class="card"><h2>Películas y opinión</h2>${table(titles([...onlyA, ...onlyB, ...both]), "Película")}</div>`;
+  $("#cmpa").onchange = $("#cmpb").onchange = () => { location.hash = `#/compare/${$("#cmpa").value}/${$("#cmpb").value}`; };
 }
 
 async function showLists(errors = []) {
+  if (me.login && !me.user) return showLogin("Tus listas son privadas: entra para verlas.");
   view.innerHTML = `<p class="mute">Cargando…</p>`;
   try {
     const {lists} = await api("/api/lists");
@@ -908,6 +1168,7 @@ async function showLists(errors = []) {
 }
 
 async function showList(id) {
+  if (me.login && !me.user) return showLogin("Las listas son privadas: entra para ver las tuyas.");
   view.innerHTML = `<p class="mute">Cargando…</p>`;
   let list;
   try { list = await api(`/api/lists/${encodeURIComponent(id)}`); }
@@ -947,16 +1208,24 @@ async function showList(id) {
 
 function route() {
   const h = location.hash.replace(/^#/, "") || "/";
-  const m = h.match(/^\/lists\/([\w-]+)$/);
-  $("#nav-new").classList.toggle("on", !h.startsWith("/lists"));
-  $("#nav-lists").classList.toggle("on", h.startsWith("/lists"));
+  const m = h.match(/^\/lists\/([\w-]+)$/), c = h.match(/^\/compare\/([\w-]+)\/([\w-]+)$/);
+  const shared = location.pathname.match(/^\/a\/([\w-]+)\/?$/); // the shareable link of an analysis
+  const tab = shared || c || h === "/board" ? "board" : h.startsWith("/lists") ? "lists" : "new";
+  for (const t of ["new", "board", "lists"]) $(`#nav-${t}`).classList.toggle("on", t === tab);
+  if (/^\/(login|account)/.test(h) && !shared) $("#nav-new").classList.remove("on");
+  $("#nav-account").classList.toggle("on", !shared && /^\/(login|account)/.test(h));
+  if (shared) return showAnalysis(shared[1]);
+  if (me.login && h === "/login/done") return me.user && !me.user.name ? askName() : goAfterLogin();
+  if (me.login && h.startsWith("/login")) return me.user ? goAfterLogin() : showLogin("", h === "/login/error" ? "No se pudo entrar con Google. Prueba de nuevo." : "");
+  if (me.login && h === "/account") return showAccount();
+  if (c) return showCompare(c[1], c[2]);
+  if (h === "/board") return showBoard();
   if (m) return showList(m[1]);
   if (h === "/lists") return showLists();
   return showNew();
 }
 addEventListener("hashchange", route);
-route();
-if (remembered("job")) follow(remembered("job"));
+api("/api/me").then(m => { me = m; drawNav(); }).catch(() => {}).finally(() => { route(); if (remembered("job")) follow(remembered("job")); });
 </script>
 </body>
 </html>
