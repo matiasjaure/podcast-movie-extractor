@@ -68,6 +68,7 @@ summary{cursor:pointer}
 .senti-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
 .who{display:grid;grid-template-columns:minmax(52px,auto) 1fr auto;gap:0 10px;align-items:center;margin-top:8px;font-size:13px}
 .who .says{grid-column:2/-1;color:var(--mute)}
+.unsure{color:var(--imdb);margin:6px 0}
 .tagbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 0 12px}
 .tagbar button{background:var(--card);color:var(--fg);border-radius:999px;padding:4px 12px;font-size:13px;font-weight:400}
 .tagbar button span{color:var(--mute)}
@@ -672,7 +673,7 @@ const sorted = movies => [...movies].sort((a, b) => ORDERS[currentOrder()][1](a,
 const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "tags", "relations", "order"];
 function replaceMovie(movies, index, film) {
   const old = movies[index], twin = movies.findIndex((m, i) => i !== index && m.tmdb_id === film.tmdb_id);
-  if (old.tmdb_id === film.tmdb_id) return movies;
+  if (old.tmdb_id === film.tmdb_id) return movies.map(m => m === old ? {...m, unsure: false} : m); // it was right
   const fixed = {...film, matched: true};
   for (const f of PODCAST_FIELDS) { delete fixed[f]; if (old[f] !== undefined) fixed[f] = old[f]; }
   const relink = (m, from) => m.relations ? {...m, relations: m.relations
@@ -760,7 +761,8 @@ function flashCard(id) {
 // ---------- tags: subgroups of a list, suggested by the analysis and edited by hand
 const MAX_TAG = 40;
 let tagView = new Set(); // the tags the open list is filtered by; "" = without tags
-const hasTag = (m, tag) => tag ? (m.tags || []).includes(tag) : !(m.tags || []).length;
+const REVIEW = "\n"; // not a tag: movies the analysis wasn't sure about
+const hasTag = (m, tag) => tag === REVIEW ? !!m.unsure || m.matched === false : tag ? (m.tags || []).includes(tag) : !(m.tags || []).length;
 const tagsOf = movies => [...new Set(movies.flatMap(m => m.tags || []))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
 const cleanTag = (name, known) => { // reuses the spelling of an existing tag
   const tag = String(name).trim().replace(/\s+/g, " ").slice(0, MAX_TAG).trim();
@@ -768,12 +770,13 @@ const cleanTag = (name, known) => { // reuses the spelling of an existing tag
 };
 const withTags = (m, tags) => ({...m, tags: [...new Set(tags.filter(Boolean))]});
 function tagBarHtml(movies, editable) {
-  const tags = tagsOf(movies), untagged = movies.filter(m => hasTag(m, "")).length, one = tagView.size === 1 && [...tagView][0];
+  const tags = tagsOf(movies), untagged = movies.filter(m => hasTag(m, "")).length, one = tagView.size === 1 && !tagView.has(REVIEW) && [...tagView][0];
+  const review = movies.filter(m => hasTag(m, REVIEW)).length;
   if (!tags.length && !editable) return "";
   const pill = (tag, label, n) => `<button data-filter="${esc(tag)}" aria-pressed="${tagView.has(tag)}">${esc(label)} <span>${n}</span></button>`;
   const themes = !tags.length && movies.some(m => m.themes?.length);
   return `<div class="tagbar" role="group" aria-label="Filtrar por tag">
-    ${tags.length ? `<button data-all aria-pressed="${!tagView.size}">Todas <span>${movies.length}</span></button>${tags.map(t => pill(t, t, movies.filter(m => hasTag(m, t)).length)).join("")}${untagged ? pill("", "Sin tag", untagged) : ""}` : ""}
+    ${tags.length || review ? `<button data-all aria-pressed="${!tagView.size}">Todas <span>${movies.length}</span></button>${tags.map(t => pill(t, t, movies.filter(m => hasTag(m, t)).length)).join("")}${tags.length && untagged ? pill("", "Sin tag", untagged) : ""}${review && editable ? pill(REVIEW, "Para revisar", review) : ""}` : ""}
     ${editable ? `${one ? `<button class="edit" data-edit-tag="${esc(one)}">Editar «${esc(one)}»</button>` : ""}<button class="edit" data-edit-tag="">+ Nuevo tag</button>` : ""}
     ${editable && themes ? `<button class="edit" data-themes>Crear tags desde los temas</button>` : ""}
     ${tags.length && moviesTab === "cards" ? `<label><input type="checkbox" class="grouped" ${stored("grouped") === "1" ? "checked" : ""}> Agrupar por tag</label>` : ""}</div>`;
@@ -851,7 +854,8 @@ function mountMovies(el, movies, onChange, removable = false) {
     }
     if (moviesTab === "map") return showMap(pane, movies.filter(keep), id => { moviesTab = "cards"; draw(); flashCard(id); });
     $(".order", el).onchange = ev => { stored("order", ev.target.value); draw(); $(".order", el).focus(); };
-    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange, keep, groups: stored("grouped") === "1" && tagsOf(movies).length ? [...tagsOf(movies), ""].filter(t => !tagView.size || tagView.has(t)) : null});
+    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange, keep, groups: stored("grouped") === "1" && tagsOf(movies).length && !tagView.has(REVIEW) ? [...tagsOf(movies), ""].filter(t => !tagView.size || tagView.has(t)) : null});
+    pane.querySelectorAll("[data-right]").forEach(b => b.onclick = () => onChange(replaceMovie(movies, Number(b.dataset.right), movies[b.dataset.right])));
     pane.querySelectorAll("[data-filter]").forEach(b => b.onclick = () => { tagView = new Set([b.dataset.filter]); draw(); bar.scrollIntoView({block: "nearest"}); });
     pane.querySelectorAll("[data-untag]").forEach(b => b.onclick = () =>
       onChange(movies.map((m, i) => i === Number(b.dataset.untag) ? withTags(m, m.tags.filter(t => t !== b.dataset.name)) : m)));
@@ -901,6 +905,7 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
     <div>
       <h3>${title}</h3>${orig}
       <div class="meta">${[meta, rating].filter(Boolean).join(" · ")}</div>
+      ${m.unsure ? `<p class="small unsure">⚠️ Puede no ser esta película.${fixable ? ` <button class="alt fix" data-right="${index}">Sí, es esta</button>` : ""}</p>` : ""}
       ${cardTags(m, index, fixable)}
       ${mentionHtml(m)}
       ${genres || m.tagline || m.overview || rows ? `<details class="about"><summary>Sobre la película</summary>
@@ -1086,13 +1091,13 @@ let length = null; // of the chosen audio: {minutes} or, for a .txt, {chars}
 const usd = v => v < .01 ? "menos de US$0,01" : "US$" + v.toLocaleString("es", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
 // Rough on purpose: the real cost depends on how much people talk and how many movies they name.
-// Mirrors the calls in podcast_movies.py: one per 30,000 characters, one for the relations, one for the voices' names.
+// Mirrors the calls in podcast_movies.py: one per 30,000 characters, one for the relations, one for the voices' names; the third one below picks each movie among TMDB's candidates.
 const offPeak = d => [0, 6].includes(d.getUTCDay()) || !(d.getUTCHours() >= 1 && d.getUTCHours() < 4 || d.getUTCHours() >= 6 && d.getUTCHours() < 10); // same as off_peak() in Python
 function estimate(m, {minutes, chars}) {
   const today = new Date().toISOString().slice(0, 10), price = m.prices.filter(p => (p.from || "") <= today).at(-1);
   if (!price) return null;
   const text = chars ?? minutes * 1150, parts = Math.max(1, Math.ceil(text / 30000));
-  const calls = [...Array(parts).fill([text / parts + 4500, 5000]), [text + 6000, 4000]]; // [characters in, tokens out]
+  const calls = [...Array(parts).fill([text / parts + 4500, 5000]), [text + 6000, 4000], [parts * 40000, 2000 * parts]]; // [characters in, tokens out]
   if (chars === undefined) calls.push([text + 2500, 1500]);
   return calls.reduce((sum, [c, out]) => {
     const tokens = c * m.tokens_per_char, p = price.over && tokens > price.over.tokens ? price.over : price;

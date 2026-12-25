@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import csv
 import json
+import math
 import os
 import re
 import sys
@@ -27,7 +28,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from itertools import groupby
 from pathlib import Path
@@ -72,10 +74,11 @@ estrenada como película). Los títulos pueden estar en español o en inglés, y
 puede tener errores fonéticos: corrígelos si estás razonablemente seguro de la película.
 
 Para cada película:
-- title_original: título original (normalmente inglés) o null si no lo sabes.
+- title_original: título original (normalmente inglés) o null si no lo sabes. Hablan mucho de estrenos que quizá no
+  conoces: NUNCA cambies el título que dicen por el de otra película parecida que sí conozcas; ante la duda, null.
 - title_mentioned: como se dijo en el podcast, copiado LITERALMENTE de la transcripción aunque tenga errores;
   si no se dice el título, las palabras con que se refieren a ella.
-- year: año de estreno o null.
+- year: año de estreno, solo si lo dicen o estás seguro; si no, null.
 - context: de dos a cuatro frases (<=600 caracteres): de qué venían hablando, a cuento de qué se nombra, qué datos
   dan de ella (director, actores, argumento, año) y quién dice qué («Fio la recomienda porque…; Calo dice que…»).
 - quotes: de 1 a 3 pasajes de 10 a 40 palabras. El primero es SIEMPRE donde se dice el título; los demás, donde se
@@ -148,7 +151,6 @@ EXTRACT_SCHEMA = _schema(movies=_array(_schema(
     quotes=_array(STR), opinions=_array(_schema(speaker=_nullable(STR), sentiment=NUM, says=STR)))))
 NAMES_SCHEMA = _schema(voices=_array(_schema(voice=INT, name=_nullable(STR))))
 # Changes whenever a prompt does, so saved analyses can tell which wording produced them.
-PROMPTS_VERSION = hashlib.sha256((NAMES_PROMPT + EXTRACT_PROMPT + RELATE_PROMPT).encode()).hexdigest()[:6]
 LINK_KINDS = ("podcast", "influence", "saga")
 RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
@@ -652,7 +654,7 @@ def overall(opinions: list[dict]) -> float | None:
     return round(sum(o["sentiment"] for o in opinions) / len(opinions), 2) if opinions else None
 
 
-def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None) -> list[dict]:
+def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None, day: str = "") -> list[dict]:
     llm = llm or Llm()
     found: dict[str, dict] = {}
     parts = list(chunks(transcript))
@@ -660,7 +662,8 @@ def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None
     for i, part in enumerate(parts, 1):
         progress(f"Buscando películas en el texto… {i}/{len(parts)}", "extract", (i - 1) / len(parts),
                  part=i, parts=len(parts), movies=len(found))
-        data = llm.ask_json(f"{EXTRACT_PROMPT}\n\n<transcripcion>\n{part}\n</transcripcion>",
+        when = f"\n\nEl episodio es del {day}." if day else ""
+        data = llm.ask_json(f"{EXTRACT_PROMPT}{when}\n\n<transcripcion>\n{part}\n</transcripcion>",
                             EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
         finder = QuoteFinder(part, speakers)
         for item in data["movies"]:
@@ -733,18 +736,18 @@ class Tmdb:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
             return json.load(r)
 
-    def search(self, title: str, year: int | None):
-        for lang in ("es-ES", "en-US"):
-            params = {"query": title, "language": lang, "include_adult": "false"}
-            if year:
-                params["year"] = year
-            results = self.get("/search/movie", **params).get("results", [])
-            if not results and year:  # year guess from the model may be off
-                params.pop("year")
-                results = self.get("/search/movie", **params).get("results", [])
-            if results:
-                return results[0]
-        return None
+    def search(self, title: str, year: int | None = None) -> list[dict]:
+        params = {"query": title, "language": "es-ES", "include_adult": "false"} | ({"year": year} if year else {})
+        return self.get("/search/movie", **params).get("results", [])
+
+    def releases(self, day: date) -> list[dict]:
+        """The best known movies from around a day: about what podcasts talk most, and what language models know least."""
+        params = {"language": "es-ES", "include_adult": "false", "sort_by": "popularity.desc",
+                  "primary_release_date.gte": (day - timedelta(days=500)).isoformat(),
+                  "primary_release_date.lte": (day + timedelta(days=150)).isoformat()}
+        with ThreadPoolExecutor(6) as pool:
+            pages = pool.map(lambda n: self.get("/discover/movie", page=n, **params).get("results", []), range(1, 16))
+            return [m for page in pages for m in page]
 
     def lookup(self, query: str) -> list[dict]:
         """Candidates for a person to choose from. `query`: a title, optionally followed by its year,
@@ -826,6 +829,7 @@ class Movie:
     mentioned_as: str = ""
     context: str = ""
     matched: bool = True
+    unsure: bool = False  # it may be another movie: a person should check
     original_title: str = ""
     release_date: str = ""
     runtime: int | None = None
@@ -869,7 +873,166 @@ class Movie:
                                "tmdb_url": self.tmdb_url}
 
 
-def resolve(items: list[dict], tmdb: Tmdb, progress=no_progress) -> list[Movie]:
+def likeness(heard: str, title: str) -> float:
+    """0..1. A title said in part ("Doomsday" for "Avengers: Doomsday") is nearly as good as the whole one."""
+    a, b = plain(heard), plain(title)
+    if not a or not b:
+        return 0
+    if a == b:
+        return 1
+    ratio = SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return max(ratio, .8) if min(len(a), len(b)) >= 5 and (b.startswith(a) or b.endswith(a) or a.startswith(b)) else ratio
+
+
+def released(film: dict) -> date | None:
+    try:
+        return date.fromisoformat(film.get("release_date") or "")
+    except ValueError:
+        return None
+
+
+def candidates(item: dict, search, releases: list[dict], day: date) -> list[tuple[float, dict]]:
+    """TMDB movies that could be the one named, best first, with a score."""
+    heard, guess = item.get("title_mentioned") or "", item.get("title_original") or ""
+    year = item.get("year") if isinstance(item.get("year"), int) else None
+    found: dict[int, dict] = {}
+    like: dict[int, float] = {}
+
+    def add(films, first):
+        for n, film in enumerate(films):
+            names = film.get("title") or "", film.get("original_title") or ""
+            # The model's guess counts less than what was said: it swaps titles it doesn't know for others it does.
+            score = max([likeness(heard, t) for t in names] + [.85 * likeness(guess, t) for t in names] + [0 if n else first])
+            found.setdefault(film["id"], film)
+            like[film["id"]] = max(like.get(film["id"], 0), score)
+
+    if heard:
+        add(search(heard, None), .7)
+        add(search(heard, day.year), 0)
+    if guess and plain(guess) != plain(heard):
+        add(search(guess, None), .75)  # its first result may be listed under a title we can't compare
+        if year:
+            add(search(guess, year), .75)
+    add([f for f in releases if max(likeness(t, n) for t in (heard, guess) for n in (f.get("title") or "", f.get("original_title") or "")) >= .72], 0)
+
+    words = heard.split()
+    if len(words) > 2 and max(like.values(), default=0) < .9:  # one misheard word is enough for TMDB to find nothing
+        for k in range(min(len(words), 8)):
+            add(search(" ".join(words[:k] + words[k + 1:]), None), 0)
+
+    def score(film):
+        out, total = released(film), like[film["id"]] + min(.2, math.log10((film.get("vote_count") or 0) + 1) * .05)
+        if out and -150 <= (day - out).days <= 500:
+            total += .25
+        elif not out or (out - day).days > 400:
+            total -= .3
+        return total + (.1 if out and year and abs(out.year - year) <= 1 else 0)
+    ranked = sorted(((score(f), f) for f in found.values()), key=lambda c: -c[0])
+    return [c for c in ranked if like[c[1]["id"]] >= .5][:MAX_CANDIDATES]
+
+
+MAX_CANDIDATES = 8
+CHOOSE_PROMPT = """Abajo tienes películas nombradas en un podcast y, para cada una, las candidatas que encontramos en TMDB.
+Elige cuál es de verdad, como lo haría alguien que escucha el episodio.
+
+- Lo que más pesa es la conversación: director, actores, argumento, género, si es un estreno o un clásico, si comparan
+  películas del mismo año.
+- La fecha del episodio importa: los podcasts hablan sobre todo de estrenos. Si varias candidatas se llaman igual o
+  parecido y nada indica que hablen de una antigua, es la más cercana a la fecha del episodio. Muchos estrenos serán
+  posteriores a lo que conoces: fíate de las candidatas, no de tu memoria.
+- El título viene de una transcripción automática: puede estar mal escrito, incompleto o partido.
+- El «título supuesto» lo adivinó un paso anterior y a menudo se equivoca.
+
+Para cada película:
+- choice: el número de la candidata, o 0 si ninguna encaja. Es mejor 0 que una película equivocada.
+- sure: «si» solo si la conversación o el título no dejan dudas; si no, «no».
+- search: si choice es 0 y deduces de qué película hablan, el título con que buscarla; si no, null."""
+PROMPTS_VERSION = hashlib.sha256((NAMES_PROMPT + EXTRACT_PROMPT + CHOOSE_PROMPT + RELATE_PROMPT).encode()).hexdigest()[:6]
+CHOOSE_SCHEMA = _schema(picks=_array(_schema(movie=INT, choice=INT, sure={"type": "string", "enum": ["si", "no"]},
+                                             search=_nullable(STR))))
+
+
+def heard_as(item: dict) -> str:
+    """The conversation where a movie is named, for the model to recognise it."""
+    quotes = item.get("mentions") or []
+    main = next((q for q in quotes if q.get("said")), quotes[0] if quotes else None)
+    if not main:
+        return ""
+    turns = [*main.get("before", []), {"speaker": main["speaker"], "text": main["quote"]}, *main.get("after", [])]
+    return "\n".join(f"  {t['speaker'] or '-'}: {t['text']}" for t in turns)
+
+
+def choose(items: list[dict], options: list[list[tuple[float, dict]]], llm: Llm, when: str) -> dict[int, tuple[dict | None, bool, str]]:
+    """Asks the model which candidate each movie is: {position: (film or None, sure, title to search instead)}."""
+    picks, size = {}, 20
+    for start in range(0, len(items), size):
+        blocks = []
+        for n in range(start, min(start + size, len(items))):
+            it = items[n]
+            blocks.append(f"## Película {n + 1}: «{it.get('title_mentioned') or ''}» (título supuesto: {it.get('title_original') or 'ninguno'})\n"
+                          f"Resumen: {it.get('context') or ''}\nConversación:\n{heard_as(it)}\nCandidatas:\n" + ("\n".join(
+                              f"  {k}. {f.get('title')} / {f.get('original_title')} — estreno {f.get('release_date') or 'sin fecha'}, "
+                              f"{f.get('vote_count') or 0} votos. {(f.get('overview') or '')[:160]}"
+                              for k, (_, f) in enumerate(options[n], 1)) or "  (ninguna)"))
+        data = llm.ask_json(f"{CHOOSE_PROMPT}\n\n{when}\n\n" + "\n\n".join(blocks), CHOOSE_SCHEMA, "elegir películas")
+        for p in data["picks"]:
+            n = p["movie"] - 1
+            if start <= n < min(start + size, len(items)) and 0 <= p["choice"] <= len(options[n]):
+                picks[n] = (options[n][p["choice"] - 1][1] if p["choice"] else None, p["sure"] == "si", p["search"] or "")
+    return picks
+
+
+def clear(item: dict, options: list[tuple[float, dict]]) -> bool:
+    """Whether the best candidate has the title that was said and no other comes close."""
+    (score, film), heard = options[0], item.get("title_mentioned") or ""
+    same = max(likeness(heard, film.get(k) or "") for k in ("title", "original_title"))
+    return same >= .9 and (len(options) < 2 or score - options[1][0] >= .1)
+
+
+def match(items: list[dict], tmdb: Tmdb, progress=no_progress, llm: Llm | None = None, day: str = "") -> list[tuple[dict | None, bool]]:
+    """The TMDB movie of each item (None if there isn't one that fits) and whether we are sure."""
+    known = date.fromisoformat(day) if day else None
+    today = known or date.today()
+    try:
+        releases = tmdb.releases(today)
+    except (OSError, ValueError) as e:  # they only help with misheard titles
+        print(f"releases: {type(e).__name__}: {e}", file=sys.stderr)
+        releases = []
+    cache: dict[tuple, list] = {}
+
+    def search(title, year):
+        key = (title.casefold(), year)
+        if key not in cache:
+            cache[key] = tmdb.search(title, year)
+        return cache[key]
+
+    options = []
+    with ThreadPoolExecutor(6) as pool:
+        for found in pool.map(lambda it: candidates(it, search, releases, today), items):
+            options.append(found)
+            progress(f"Buscando en TMDB/IMDb… {len(options)}/{len(items)}", "tmdb", len(options) / len(items) / 3, movies=len(items))
+    best = [(o[0][1], clear(it, o)) if o and o[0][0] >= .7 else (None, False) for it, o in zip(items, options)]
+    if not llm or not items:
+        return best
+    when = f"Fecha del episodio: {day}" if day else f"No sabemos la fecha del episodio; hoy es {today}"
+    progress("Eligiendo la película correcta…", "tmdb", 1 / 3, movies=len(items))
+    try:
+        picks = choose(items, options, llm, when)
+        # A second chance for those without a good candidate, searching for what the model thinks they are.
+        again = [n for n, (film, _, title) in picks.items() if not film and title]
+        if again:
+            retry = [items[n] | {"title_original": picks[n][2], "year": None} for n in again]
+            more = [candidates(it, search, releases, today) for it in retry]
+            for k, pick in choose(retry, more, llm, when).items():
+                if pick[0]:
+                    picks[again[k]] = pick
+    except Exception as e:  # the best scored ones are still a good answer
+        print(f"choose: {type(e).__name__}: {e}", file=sys.stderr)
+        return best
+    return [picks[n][:2] if n in picks else best[n] for n in range(len(items))]
+
+
+def resolve(items: list[dict], tmdb: Tmdb, progress=no_progress, llm: Llm | None = None, day: str = "") -> list[Movie]:
     movies: list[Movie] = []
     seen: dict[int, dict] = {}  # tmdb id -> item, so two names for one movie end up together
     by_id: dict[int, Movie] = {}
@@ -880,26 +1043,24 @@ def resolve(items: list[dict], tmdb: Tmdb, progress=no_progress) -> list[Movie]:
         movie.opinions = it.get("opinions") or []
         movie.sentiment = overall(movie.opinions)
 
-    for n, it in enumerate(items, 1):
-        progress(f"Buscando en TMDB/IMDb… {n}/{len(items)}", "tmdb", (n - 1) / len(items), movies=len(items))
+    for n, (it, (hit, sure)) in enumerate(zip(items, match(items, tmdb, progress, llm, day)), 1):
+        progress(f"Completando las fichas… {n}/{len(items)}", "tmdb", (1 + 2 * (n - 1) / len(items)) / 3, movies=len(items))
         mentioned = it.get("title_mentioned") or ""
-        year = it.get("year") if isinstance(it.get("year"), int) else None
-        hit = None
-        for cand in (it.get("title_original"), mentioned):
-            if cand and (hit := tmdb.search(cand, year)):
-                break
         if not hit:
-            movies.append(Movie(title=it.get("title_original") or mentioned, year=year,
-                                mentioned_as=mentioned, context=it.get("context") or "", matched=False))
+            # What was said, not the model's guess: that one has just been ruled out.
+            movies.append(Movie(title=mentioned or it.get("title_original") or "", mentioned_as=mentioned,
+                                context=it.get("context") or "", matched=False))
             add_opinion(movies[-1], it)
             continue
         if hit["id"] in seen:
             merge_mentions(seen[hit["id"]], it)
             add_opinion(by_id[hit["id"]], seen[hit["id"]])
+            by_id[hit["id"]].unsure &= not sure
             continue
         it.setdefault("mentions", [])
         seen[hit["id"]] = it
         movies.append(movie_from_tmdb(tmdb.details(hit["id"]), mentioned, it.get("context") or ""))
+        movies[-1].unsure = not sure
         by_id[hit["id"]] = movies[-1]
         add_opinion(movies[-1], it)
     return sorted(movies, key=lambda m: (not m.matched, m.title.casefold()))
@@ -938,10 +1099,11 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
 def run_pipeline(source: Path, out: Path, model: str = "medium", progress=no_progress,
                  names: list[str] = (), cache: Path | None = None,
                  llm: Llm | None = None, tmdb_key: str | None = None,
-                 warn=lambda msg: print(msg, file=sys.stderr)) -> list[Movie]:
+                 warn=lambda msg: print(msg, file=sys.stderr), day: str = "") -> list[Movie]:
     """audio (.mp3/.m4a/...) or transcript (.txt) -> files in `out`. Returns the movies.
     `names`: everybody who speaks, if known. `cache`: where the slow audio steps are kept (default: `out`).
-    `llm` and the TMDB key default to the environment."""
+    `llm` and the TMDB key default to the environment. `day`: when the episode came out, yyyy-mm-dd: it tells new
+    movies from old ones with the same name."""
     llm = llm or Llm()
     out.mkdir(parents=True, exist_ok=True)
     names = clean_names(names)
@@ -956,8 +1118,8 @@ def run_pipeline(source: Path, out: Path, model: str = "medium", progress=no_pro
             print(f"name_voices: {type(e).__name__}: {e}", file=sys.stderr)
             warn("No se pudo averiguar el nombre de cada voz.")
     (out / "transcript.txt").write_text(transcript, encoding="utf-8")
-    items = extract_movies(transcript, progress, llm)
-    movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress)
+    items = extract_movies(transcript, progress, llm, day)
+    movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress, llm, day)
     progress("Buscando relaciones entre las películas…", "relate", movies=len(movies))
     try:
         relate_movies(movies, transcript, llm)
@@ -974,6 +1136,7 @@ def main():
     ap.add_argument("-o", "--out", type=Path, help="output dir (default: ./out/<file name>)")
     ap.add_argument("--model", default="medium", help="faster-whisper model: small, medium, large-v3 (default medium)")
     ap.add_argument("--speakers", default="", help='everybody who speaks, e.g. "Fio, Calo" (default: find out)')
+    ap.add_argument("--date", default="", help="when the episode came out, yyyy-mm-dd: helps to pick the right movie")
     ap.add_argument("--llm", default=EXTRACT_MODEL, help=f"{', '.join(LLMS)} (default {EXTRACT_MODEL})")
     args = ap.parse_args()
 
@@ -984,7 +1147,7 @@ def main():
 
     out = args.out or Path("out") / args.audio.stem
     run_pipeline(args.audio, out, args.model, lambda m, *_, **__: print(f"\r{m:60}", end="", file=sys.stderr),
-                 names=args.speakers.split(","), llm=llm)
+                 names=args.speakers.split(","), llm=llm, day=args.date)
     print(f"\nDone: {out}/movies.md, movies.csv, movies.json", file=sys.stderr)
     if llm.cost is not None:
         print(f"{llm.info['name']} cost: ${llm.cost:.3f}", file=sys.stderr)

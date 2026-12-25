@@ -125,7 +125,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
             started, reused = time.monotonic(), (cache / f"words-{model}.json").exists()
             movies = pm.run_pipeline(source, out, model, progress,
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
-                                     names=names, cache=cache, **keys)
+                                     names=names, cache=cache, day=about["episode_date"], **keys)
             seconds = round(time.monotonic() - started)
         movies = [m.to_dict() for m in movies]
         transcript = (out / "transcript.txt").read_text(encoding="utf-8")

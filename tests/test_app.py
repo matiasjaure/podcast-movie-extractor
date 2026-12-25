@@ -22,6 +22,7 @@ import podcast_movies as pm  # noqa: E402
 web.ROOT = Path(tempfile.mkdtemp())  # transcripts cached by an earlier run must not leak in
 web.TRANSCRIPTS, web.IMPORTS = web.ROOT / "transcripts", web.ROOT / "imports"
 
+CHOOSE = pm.choose
 TMDB = pm.Tmdb  # the real one, before tests stub it
 EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
 
@@ -44,8 +45,11 @@ class FakeTmdb:
     def __init__(self, key):
         pass
 
-    def search(self, title, year):
-        return {"id": 129}
+    def search(self, title, year=None):
+        return [DETAILS]
+
+    def releases(self, day):
+        return []
 
     def details(self, tmdb_id):
         return DETAILS
@@ -58,10 +62,11 @@ class AppTest(unittest.TestCase):
         pm.transcribe = lambda audio, model, progress=None: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
         pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
         pm.name_voices = lambda transcript, names, llm=None: transcript
-        pm.extract_movies = lambda t, progress=None, llm=None: [
+        pm.extract_movies = lambda t, progress=None, llm=None, day="": [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
         pm.relate_movies = lambda movies, transcript, llm=None: None
         pm.Tmdb = FakeTmdb
+        pm.choose = lambda items, options, llm, when: {}  # keeps the best scored ones
         pm.Llm.check = lambda llm: None
         pm.check_tmdb_key = lambda key: None
         self.client = web.app.test_client()
@@ -144,10 +149,47 @@ class AppTest(unittest.TestCase):
         self.assertEqual((m.sentiment, len(m.mentions)), (0.25, 2))
         self.assertIsNone(pm.overall([]))
 
+    def test_the_right_movie_among_the_candidates(self):
+        def film(id_, title, day, votes=100, original=None):
+            return {"id": id_, "title": title, "original_title": original or title, "release_date": day, "vote_count": votes}
+        old, new = film(1, "Michael", "1996-12-25", 700), film(2, "Michael", "2026-04-22", 4900)
+        templo = film(3, "28 años después: El templo de los huesos", "2026-01-14", 2000, "28 Years Later: The Bone Temple")
+        years = film(4, "28 años después", "2025-06-18", 5000, "28 Years Later")
+        faust, beast = film(5, "Megalópolis", "2024-09-25", 900), film(6, "Behemoth!", "2026-10-01", 50)
+        band = film(7, "Nirvanna the Band the Show the Movie", "2026-02-01", 80)
+
+        class Films(FakeTmdb):
+            def search(self, title, year=None):
+                return {"Michael": [old, new], "The Bone Temple": [templo], "28 Years Later": [years, templo],
+                        "Megalopolis": [faust], "The Band The Show The Movie": [band]}.get(title, [])
+
+            def releases(self, day):
+                return [new, beast, templo]
+        items = [{"title_mentioned": "Michael", "title_original": "Michael", "year": 1996},
+                 {"title_mentioned": "The Bone Temple", "title_original": "28 Years Later", "year": 2025},
+                 {"title_mentioned": "Begemoth", "title_original": "Megalopolis", "year": 2024},
+                 {"title_mentioned": "Nirvana The Band The Show The Movie", "title_original": None, "year": None},
+                 {"title_mentioned": "Otra cosa", "title_original": None, "year": None}]
+        got = pm.match(items, Films(""), day="2026-12-24")
+        self.assertEqual([f and f["id"] for f, _ in got], [2, 3, 6, 7, None])
+        # Talking about it in 1997, it's the other one.
+        self.assertEqual(pm.match(items[:1], Films(""), day="1997-02-01")[0][0]["id"], 1)
+
+        pm.choose = CHOOSE  # now the model has the last word, and a second search
+        self.addCleanup(setattr, pm, "choose", CHOOSE)
+        pick = lambda movie, choice, sure="si", search=None: {"movie": movie, "choice": choice, "sure": sure, "search": search}  # noqa: E731
+        calls = self.claude({"picks": [pick(1, 2), pick(2, 1, "no"), pick(3, 0), pick(5, 0, "no", "Megalopolis"), pick(9, 1), pick(4, 99)]},
+                            {"picks": [pick(1, 1, "no")]})
+        got = pm.match(items, Films(""), llm=pm.Llm("claude-haiku-5-5", "k"), day="2026-12-24")
+        self.assertEqual([(f and f["id"], sure) for f, sure in got], [(1, True), (3, False), (None, True), (7, True), (5, False)])
+        self.assertIn("Fecha del episodio: 2026-12-24", calls[0]["messages"][0]["content"])
+        self.claude()  # it fails: the best scored ones stay
+        self.assertEqual(pm.match(items[:1], Films(""), llm=pm.Llm("claude-haiku-5-5", "k"), day="2026-12-24")[0][0]["id"], 2)
+
     def test_order_of_appearance_is_kept(self):
         class TwoFilms(FakeTmdb):
-            def search(self, title, year):
-                return {"id": len(title)}
+            def search(self, title, year=None):
+                return [{"id": len(title), "title": title}]
 
             def details(self, tmdb_id):
                 return DETAILS | {"id": tmdb_id, "title": "x" * tmdb_id}
