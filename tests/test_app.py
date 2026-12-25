@@ -511,12 +511,12 @@ class AppTest(unittest.TestCase):
 
     def test_finished_jobs_are_saved_as_analyses(self):
         id_, _ = self.analyze(podcast=" Cine  al fondo ", episode_name="Nolan", episode_date="2026-12-01", analyzed_by="Mati",
-                              speakers="Fio, Calo", model="small", anthropic_api_key="sk-ant-SECRET", tmdb_api_key="SECRET")
+                              speakers="Fio, Calo", model="small", llm="claude-haiku-5-5", llm_api_key="sk-ant-SECRET", tmdb_api_key="SECRET")
         a = self.client.get(f"/api/analyses/{id_}").get_json()
         self.assertEqual([a[k] for k in ("podcast", "episode", "episode_date", "analyzed_by", "movie_count")],
                          ["Cine al fondo", "Nolan", "2026-12-01", "Mati", 1])
-        self.assertEqual({k: a["config"][k] for k in ("source", "whisper_model", "speakers", "minutes", "reused")},
-                         {"source": "file", "whisper_model": "small", "speakers": ["Fio", "Calo"], "minutes": 1, "reused": False})
+        self.assertEqual({k: a["config"][k] for k in ("source", "whisper_model", "llm", "cost", "speakers", "minutes", "reused")},
+                         {"source": "file", "whisper_model": "small", "llm": "claude-haiku-5-5", "cost": 0, "speakers": ["Fio", "Calo"], "minutes": 1, "reused": False})
         self.assertEqual(a["movies"][0]["tmdb_id"], 129)
         listed = next(x for x in self.client.get("/api/analyses").get_json()["analyses"] if x["id"] == id_)
         self.assertNotIn("movies", listed)

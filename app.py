@@ -131,7 +131,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
         transcript = (out / "transcript.txt").read_text(encoding="utf-8")
         is_text = source.suffix == ".txt"
         config = {"source": "text" if is_text else "link" if audio_url else "file",
-                  "whisper_model": "" if is_text else model, "llm": llm.info["name"], "cost": llm.cost,
+                  "whisper_model": "" if is_text else model, "llm": llm.model, "llm_name": llm.info["name"], "cost": llm.cost,
                   "speakers": pm.clean_names(names), "minutes": spoken_minutes(transcript),
                   "seconds": seconds, "reused": reused, "version": pm.PROMPTS_VERSION}
         save_analysis(job_id, about, config, movies, transcript, job.get("warning", ""))
@@ -313,6 +313,12 @@ def too_large(_):
 def healthz():
     return "ok"
 
+
+
+@app.get("/api/me")
+def me():
+    """Accounts only exist on Cloudflare (worker/auth.ts)."""
+    return jsonify(login=False, user=None)
 
 
 @app.get("/api/config")
