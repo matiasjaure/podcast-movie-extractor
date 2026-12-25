@@ -215,8 +215,9 @@ async function showNew() {
 
 // ---------- episode from a link
 let search = 0; // only the latest search may touch the page
+const clearError = () => { if ($("#st").className === "err") $("#st").textContent = ""; };
 function clearEpisodes() {
-  search++; chosen = null;
+  search++; chosen = null; clearError();
   $("#eps").innerHTML = ""; $("#linkst").textContent = ""; $("#find").disabled = false;
 }
 
@@ -246,7 +247,7 @@ async function findEpisodes() {
     </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
   };
   if (single) chosen = eps[0];
-  list.onchange = ev => { chosen = eps[Number(ev.target.value)]; };
+  list.onchange = ev => { chosen = eps[Number(ev.target.value)]; clearError(); };
   if ($("#epfilter")) {
     $("#epfilter").oninput = ev => draw(ev.target.value);
     $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
