@@ -52,13 +52,19 @@ def friendly_error(e: Exception) -> str:
         return ("Anthropic rechazó la clave (401). Usa una API key de console.anthropic.com → API Keys "
                 "(empieza por «sk-ant-api»), sin espacios.")
     if isinstance(e, anthropic.NotFoundError):
-        return f"La clave de Anthropic no tiene acceso al modelo {pm.EXTRACT_MODEL} (404)."
+        return "La clave de Anthropic no tiene acceso a ese modelo (404)."
     if isinstance(e, anthropic.APIConnectionError):
         return "No se pudo conectar con Anthropic. Inténtalo de nuevo."
     if isinstance(e, anthropic.PermissionDeniedError):
         return "La clave de Anthropic no tiene permiso para usar este modelo (403)."
     if isinstance(e, anthropic.APIStatusError):
         return f"Error de Anthropic ({e.status_code}): {e.message}"
+    if isinstance(e, pm.GeminiError):
+        if e.status in (401, 403) or (e.status == 400 and "API key" in str(e)):
+            return f"Gemini rechazó la clave ({e.status}). Usa una API key de aistudio.google.com → Get API key. {e}"
+        if e.status == 429:
+            return f"Gemini: se alcanzó el límite de uso o se acabó el saldo (429). {e}"
+        return f"Error de Gemini ({e.status}): {e}"
     if isinstance(e, urllib.error.HTTPError) and "themoviedb" in (e.url or ""):
         if e.code == 401:
             return ("TMDB rechazó la clave (401). Usa la «API Key» o el «API Read Access Token» "
@@ -91,6 +97,7 @@ def imported_audio(audio_url: str, folder: Path, progress) -> Path:
 def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], cache: Path, audio_url: str | None = None):
     job = jobs[job_id]
     out = ROOT / job_id
+    llm = keys["llm"]
     try:
         if run_lock.locked():
             job.update(status="En cola, esperando a que termine otro audio…")
@@ -100,35 +107,43 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
             movies = pm.run_pipeline(source, out, model, lambda m: job.update(status=m),
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
                                      names=names, cache=cache, **keys)
-        job.update(state="done", status="Listo", movies=[m.to_dict() for m in movies])
+        job.update(state="done", status="Listo", cost=llm.cost, llm=llm.info["name"], movies=[m.to_dict() for m in movies])
     except Exception as e:  # surface any failure in the UI
-        job.update(state="error", status=friendly_error(e))
+        job.update(state="error", status=friendly_error(e), cost=llm.cost, llm=llm.info["name"])
 
 
-def check_keys(anthropic_key: str | None, tmdb_key: str | None) -> str | None:
+def check_keys(anthropic_key: str | None, gemini_key: str | None, tmdb_key: str | None) -> str | None:
     """Catch keys pasted into the wrong field before spending a transcription on them."""
     if anthropic_key and not anthropic_key.startswith("sk-ant-"):
         hint = " Parece un token de TMDB: ¿están las claves cambiadas?" if anthropic_key.startswith("eyJ") else ""
         return "La clave de Anthropic debe empezar por «sk-ant-»." + hint
-    if tmdb_key and tmdb_key.startswith("sk-ant-"):
-        return "En el campo de TMDB hay una clave de Anthropic: ¿están las claves cambiadas?"
+    for field, key in (("TMDB", tmdb_key), ("Gemini", gemini_key)):
+        if key and key.startswith("sk-ant-"):
+            return f"En el campo de {field} hay una clave de Anthropic: ¿están las claves cambiadas?"
     return None
 
 
 def form_keys() -> tuple[dict, str | None]:
-    """Keys typed in the form (this request only; never written to os.environ), plus a
-    validation error. The keys are checked against both APIs so a bad one fails in
-    seconds instead of after a long transcription."""
-    keys = {"anthropic_key": request.form.get("anthropic_api_key", "").strip() or None,
-            "tmdb_key": request.form.get("tmdb_api_key", "").strip() or None}
-    for env, k in (("ANTHROPIC_API_KEY", "anthropic_key"), ("TMDB_API_KEY", "tmdb_key")):
-        if not (keys[k] or os.environ.get(env)):
+    """The chosen LLM and the TMDB key, plus a validation error. Keys typed in the form are for
+    this request only (never written to os.environ). They are checked against both APIs so a bad
+    one fails in seconds instead of after a long transcription."""
+    typed = {k: request.form.get(k, "").strip() or None for k in ("anthropic_api_key", "gemini_api_key", "tmdb_api_key")}
+    model = request.form.get("llm") or pm.EXTRACT_MODEL
+    if model not in pm.LLMS and model != pm.EXTRACT_MODEL:
+        return {}, "Ese modelo de lenguaje no está disponible"
+    google = pm.provider_of(model) == "google"
+    llm = pm.Llm(model, typed["gemini_api_key" if google else "anthropic_api_key"])
+    keys = {"llm": llm, "tmdb_key": typed["tmdb_api_key"] or os.environ.get("TMDB_API_KEY")}
+    for env, value in ((pm.KEY_VARS[llm.provider], llm.key), ("TMDB_API_KEY", keys["tmdb_key"])):
+        if not value:
             return keys, f"Falta {env} (en el servidor o en el formulario)"
-    if err := check_keys(**keys):
+    # Only the keys this job uses: the form may still hold the other provider's.
+    if err := check_keys(None if google else typed["anthropic_api_key"], typed["gemini_api_key"] if google else None,
+                         typed["tmdb_api_key"]):
         return keys, err
     try:
-        pm.check_anthropic_key(keys["anthropic_key"])
-        pm.check_tmdb_key(keys["tmdb_key"] or os.environ["TMDB_API_KEY"])
+        llm.check()
+        pm.check_tmdb_key(keys["tmdb_key"])
     except Exception as e:
         return keys, friendly_error(e)
     return keys, None
@@ -225,9 +240,13 @@ def healthz():
 
 @app.get("/api/config")
 def config():
-    """Which keys the server already has, so the form only asks for the missing ones."""
-    return jsonify(keys_on_server={"anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
-                                   "tmdb": bool(os.environ.get("TMDB_API_KEY"))})
+    """Models to choose from, and which keys the server already has, so the form only asks for the missing ones."""
+    llms = list(pm.LLMS.values())
+    if pm.EXTRACT_MODEL not in pm.LLMS:
+        llms.append({"id": pm.EXTRACT_MODEL, "name": pm.EXTRACT_MODEL, "provider": pm.provider_of(pm.EXTRACT_MODEL),
+                     "prices": []})
+    return jsonify(llms=llms, default_llm=pm.EXTRACT_MODEL,
+                   keys_on_server={k: bool(os.environ.get(v)) for k, v in (pm.KEY_VARS | {"tmdb": "TMDB_API_KEY"}).items()})
 
 
 # ----------------------------------------------------------------- saved lists

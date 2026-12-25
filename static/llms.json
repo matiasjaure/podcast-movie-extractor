@@ -1,0 +1,12 @@
+[
+  {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "provider": "anthropic", "note": "el más barato", "tokens_per_char": 0.42,
+   "prices": [{"in": 0.1, "out": 0.5, "over": {"tokens": 100000, "in": 0.5, "out": 2.5}}]},
+  {"id": "claude-sonnet-5-6", "name": "Claude Sonnet 5.6", "provider": "anthropic", "note": "más preciso", "tokens_per_char": 0.42,
+   "prices": [{"in": 2, "out": 10}]},
+  {"id": "claude-opus-5-6", "name": "Claude Opus 5.6", "provider": "anthropic", "note": "el más capaz de Claude", "tokens_per_char": 0.42,
+   "prices": [{"in": 4, "out": 20}]},
+  {"id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash-Lite", "provider": "google", "note": "económico", "tokens_per_char": 0.32,
+   "prices": [{"in": 0.3, "out": 2.5}]},
+  {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "provider": "google", "note": "más preciso", "tokens_per_char": 0.32,
+   "prices": [{"in": 0.75, "out": 3.75}, {"from": "2027-01-01", "in": 1.5, "out": 7.5}]}
+]

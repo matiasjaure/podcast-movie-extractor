@@ -3,14 +3,14 @@
 
 Pipeline:
   1. Transcribe with faster-whisper (local, language forced to Spanish), tell the voices
-     apart with sherpa-onnx (local too) and let Claude work out each voice's name.
-  2. Ask Claude to extract every film mentioned (Spanish or English titles).
+     apart with sherpa-onnx (local too) and let the LLM (Claude or Gemini) work out each voice's name.
+  2. Ask it to extract every film mentioned (Spanish or English titles).
   3. Resolve each one on TMDB (gives the IMDb id) and write:
        movies.md   nicely formatted list with IMDb + Letterboxd links
        movies.csv  Letterboxd import file (letterboxd.com/list/new -> Import)
        movies.json raw data, including titles that could not be matched
 
-Env vars: ANTHROPIC_API_KEY, TMDB_API_KEY (v3 key or v4 read token).
+Env vars: ANTHROPIC_API_KEY or GEMINI_API_KEY (depending on the model), TMDB_API_KEY (v3 key or v4 read token).
 """
 from __future__ import annotations
 
@@ -20,9 +20,12 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from itertools import groupby
 from pathlib import Path
 
@@ -42,7 +45,16 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 EXTRACT_MODEL = os.environ.get("EXTRACT_MODEL", "claude-haiku-5-5")
-CHUNK_CHARS = 30_000
+CHUNK_CHARS = 30_000  # the cost estimate in static/index.html assumes this too
+KEY_VARS = {"anthropic": "ANTHROPIC_API_KEY", "google": "GEMINI_API_KEY"}
+
+
+def provider_of(model: str) -> str:
+    return "google" if model.startswith("gemini-") else "anthropic"
+
+
+# The models offered in the form, with their prices in USD per million tokens.
+LLMS = {m["id"]: m for m in json.loads(Path(__file__).with_name("static").joinpath("llms.json").read_text(encoding="utf-8"))}
 
 EXTRACT_PROMPT = """Este es un fragmento de la transcripción automática de un podcast en español.
 Extrae TODAS las películas que se mencionan (no series, a menos que se hable de una miniserie
@@ -124,6 +136,113 @@ LINK_KINDS = ("podcast", "influence", "saga")
 RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
     links=_array(_schema(a=INT, b=INT, kind={"type": "string", "enum": list(LINK_KINDS)}, why=STR)))
+
+
+# ----------------------------------------------------------------- language models
+class GeminiError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _gemini(path: str, key: str, body: dict | None = None, tries: int = 3) -> dict:
+    """One Gemini REST call; busy answers (429/5xx) are retried."""
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{path}", method="POST" if body else "GET",
+        data=json.dumps(body).encode() if body else None,
+        headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+    for left in reversed(range(tries)):
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if left and (e.code == 429 or e.code >= 500):
+                time.sleep(5 * (tries - left))
+                continue
+            try:
+                message = json.load(e)["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                message = e.reason
+            raise GeminiError(e.code, message) from None
+
+
+def _gemini_schema(node):
+    """Gemini documents nullable fields as "type": [t, "null"], not as anyOf."""
+    if isinstance(node, list):
+        return [_gemini_schema(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    if "anyOf" in node:
+        return {"type": [t["type"] for t in node["anyOf"]]}
+    return {k: _gemini_schema(v) for k, v in node.items()}
+
+
+class Llm:
+    """The chosen model with its key. Adds up what its calls cost."""
+
+    def __init__(self, model: str | None = None, key: str | None = None):
+        self.model = model or EXTRACT_MODEL
+        self.info = LLMS.get(self.model) or {"name": self.model, "provider": provider_of(self.model), "prices": []}
+        self.provider = self.info["provider"]
+        self.key = key or os.environ.get(KEY_VARS[self.provider])
+        self.cost: float | None = 0.0 if self.info["prices"] else None  # USD; None = price unknown
+
+    def _spend(self, tokens_in: int, tokens_out: int) -> None:
+        if self.cost is None:
+            return
+        today = date.today().isoformat()
+        price = [p for p in self.info["prices"] if p.get("from", "") <= today][-1]
+        if "over" in price and tokens_in > price["over"]["tokens"]:
+            price = price["over"]
+        self.cost += (tokens_in * price["in"] + tokens_out * price["out"]) / 1e6
+
+    def check(self) -> None:
+        """Free request that fails fast if the key is wrong or can't use the model."""
+        if self.provider == "google":
+            _gemini(self.model, self.key, tries=1)
+        else:
+            import anthropic
+            anthropic.Anthropic(api_key=self.key, max_retries=0, timeout=15).models.retrieve(self.model)
+
+    def ask_json(self, prompt: str, schema: dict, what: str) -> dict:
+        """One call whose answer is guaranteed to follow `schema`."""
+        text, stop = (self._ask_gemini if self.provider == "google" else self._ask_claude)(prompt, schema)
+        if stop == "max_tokens":
+            raise RuntimeError(f"La respuesta del modelo se cortó ({what})")
+        if stop == "refusal":
+            raise RuntimeError(f"El modelo rechazó la petición ({what})")
+        if stop != "end_turn":
+            raise RuntimeError(f"El modelo no dio una respuesta válida: {stop} ({what})")
+        return json.loads(text)
+
+    def _ask_claude(self, prompt: str, schema: dict) -> tuple[str, str]:
+        import anthropic
+        # Thinking is on by default and shares max_tokens with the answer, so leave plenty of room.
+        msg = anthropic.Anthropic(api_key=self.key).messages.create(
+            model=self.model,
+            max_tokens=16000,
+            output_config={"format": {"type": "json_schema", "schema": schema}},
+            messages=[{"role": "user", "content": prompt}],
+        )
+        self._spend(msg.usage.input_tokens, msg.usage.output_tokens)
+        return "".join(b.text for b in msg.content if b.type == "text"), msg.stop_reason
+
+    def _ask_gemini(self, prompt: str, schema: dict) -> tuple[str, str]:
+        r = _gemini(f"{self.model}:generateContent", self.key, {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 32000, "responseMimeType": "application/json",
+                                 "responseJsonSchema": _gemini_schema(schema)}})
+        used = r.get("usageMetadata", {})  # thoughts are billed as output
+        self._spend(used.get("promptTokenCount", 0),
+                    used.get("candidatesTokenCount", 0) + used.get("thoughtsTokenCount", 0))
+        if not r.get("candidates"):
+            return "", "refusal"
+        answer = r["candidates"][0]
+        reason = answer.get("finishReason", "")
+        stop = {"STOP": "end_turn", "MAX_TOKENS": "max_tokens", "SAFETY": "refusal", "PROHIBITED_CONTENT": "refusal",
+                "BLOCKLIST": "refusal"}.get(reason, reason)
+        parts = answer.get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in parts if not p.get("thought")), stop
 
 
 # ----------------------------------------------------------------- transcription
@@ -237,17 +356,15 @@ def clean_names(names: list[str]) -> list[str]:
     return list(dict.fromkeys(n for n in (re.sub(r"[\s:\[\]]+", " ", x).strip()[:40] for x in names) if n))[:10]
 
 
-def name_voices(transcript: str, names: list[str], api_key: str | None = None) -> str:
+def name_voices(transcript: str, names: list[str], llm: Llm | None = None) -> str:
     """Replaces "Voz N" labels with names, where the conversation makes clear who is who."""
-    import anthropic
-
     label = re.compile(r"^(\[[\d:]+\] )Voz (\d+)(?=: )", re.M)
     voices = {int(n) for _, n in label.findall(transcript)}
     if not voices:
         return transcript
     hint = f"\n\nQuienes hablan son: {', '.join(names)}. Usa esos nombres, escritos así." if names else ""
-    data = ask_json(anthropic.Anthropic(api_key=api_key),
-                    f"{NAMES_PROMPT}{hint}\n\n<transcripcion>\n{transcript}\n</transcripcion>", NAMES_SCHEMA, "voces")
+    data = (llm or Llm()).ask_json(f"{NAMES_PROMPT}{hint}\n\n<transcripcion>\n{transcript}\n</transcripcion>",
+                                   NAMES_SCHEMA, "voces")
     spelling = {n.casefold(): n for n in names}
     who: dict[int, str] = {}
     for v in data["voices"]:
@@ -272,24 +389,6 @@ def chunks(text: str, size: int = CHUNK_CHARS):
         n += len(line) + 1
     if buf:
         yield "\n".join(buf)
-
-
-def ask_json(client, prompt: str, schema: dict, what: str) -> dict:
-    """One Claude call whose answer is guaranteed to follow `schema`."""
-    # Thinking is on by default and shares max_tokens with the answer, so leave plenty of room.
-    msg = client.messages.create(
-        model=EXTRACT_MODEL,
-        max_tokens=16000,
-        output_config={"format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    if msg.stop_reason == "max_tokens":
-        raise RuntimeError(f"La respuesta del modelo se cortó ({what})")
-    if msg.stop_reason == "refusal":
-        raise RuntimeError(f"El modelo rechazó la petición ({what})")
-    if msg.stop_reason != "end_turn":
-        raise RuntimeError(f"El modelo no dio una respuesta válida: {msg.stop_reason} ({what})")
-    return json.loads("".join(b.text for b in msg.content if b.type == "text"))
 
 
 STAMP = re.compile(r"^\[(\d+:\d\d:\d\d)\]\s*")
@@ -377,17 +476,15 @@ def overall(opinions: list[dict]) -> float | None:
     return round(sum(o["sentiment"] for o in opinions) / len(opinions), 2) if opinions else None
 
 
-def extract_movies(transcript: str, progress=lambda msg: None, api_key: str | None = None) -> list[dict]:
-    import anthropic
-
-    client = anthropic.Anthropic(api_key=api_key)  # None -> ANTHROPIC_API_KEY
+def extract_movies(transcript: str, progress=lambda msg: None, llm: Llm | None = None) -> list[dict]:
+    llm = llm or Llm()
     found: dict[str, dict] = {}
     parts = list(chunks(transcript))
     speakers = speakers_in(transcript)
     for i, part in enumerate(parts, 1):
         progress(f"Buscando películas en el texto… {i}/{len(parts)}")
-        data = ask_json(client, f"{EXTRACT_PROMPT}\n\n<transcripcion>\n{part}\n</transcripcion>",
-                        EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
+        data = llm.ask_json(f"{EXTRACT_PROMPT}\n\n<transcripcion>\n{part}\n</transcripcion>",
+                            EXTRACT_SCHEMA, f"fragmento {i}/{len(parts)}")
         finder = QuoteFinder(part, speakers)
         for item in data["movies"]:
             name = item.get("title_original") or item.get("title_mentioned")
@@ -406,19 +503,16 @@ def extract_movies(transcript: str, progress=lambda msg: None, api_key: str | No
     return list(found.values())
 
 
-def relate_movies(movies: list["Movie"], transcript: str, api_key: str | None = None) -> None:
+def relate_movies(movies: list["Movie"], transcript: str, llm: Llm | None = None) -> None:
     """Fills `themes` and `relations` of the matched movies. Shared people are not stored:
     the page derives them from the credits, so they also work on old and merged lists."""
-    import anthropic
-
     ok = [m for m in movies if m.matched]
     if len(ok) < 2:
         return
     listing = "\n".join(f"{i}. {m.title} ({m.original_title}, {m.year}) — {', '.join(m.directors)}. {m.context}"
                         for i, m in enumerate(ok, 1))
-    data = ask_json(anthropic.Anthropic(api_key=api_key),
-                    f"{RELATE_PROMPT}\n\n<peliculas>\n{listing}\n</peliculas>\n\n"
-                    f"<transcripcion>\n{transcript}\n</transcripcion>", RELATE_SCHEMA, "relaciones")
+    data = (llm or Llm()).ask_json(f"{RELATE_PROMPT}\n\n<peliculas>\n{listing}\n</peliculas>\n\n"
+                                   f"<transcripcion>\n{transcript}\n</transcripcion>", RELATE_SCHEMA, "relaciones")
     valid = range(1, len(ok) + 1)
     for t in data["themes"]:
         members = sorted({n for n in t["movies"] if n in valid})
@@ -432,13 +526,6 @@ def relate_movies(movies: list["Movie"], transcript: str, api_key: str | None = 
             seen.add((pair, link["kind"]))
             ok[link["a"] - 1].relations.append(
                 {"to": ok[link["b"] - 1].tmdb_id, "kind": link["kind"], "why": link["why"]})
-
-
-def check_anthropic_key(api_key: str | None = None) -> None:
-    """Free request that fails fast (401/403/404) if the key can't use EXTRACT_MODEL."""
-    import anthropic
-
-    anthropic.Anthropic(api_key=api_key, max_retries=0, timeout=15).models.retrieve(EXTRACT_MODEL)
 
 
 def check_tmdb_key(key: str) -> None:
@@ -637,11 +724,12 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
 
 def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda msg: None,
                  names: list[str] = (), cache: Path | None = None,
-                 anthropic_key: str | None = None, tmdb_key: str | None = None,
+                 llm: Llm | None = None, tmdb_key: str | None = None,
                  warn=lambda msg: print(msg, file=sys.stderr)) -> list[Movie]:
     """audio (.mp3/.m4a/...) or transcript (.txt) -> files in `out`. Returns the movies.
     `names`: everybody who speaks, if known. `cache`: where the slow audio steps are kept (default: `out`).
-    Keys default to ANTHROPIC_API_KEY / TMDB_API_KEY from the environment."""
+    `llm` and the TMDB key default to the environment."""
+    llm = llm or Llm()
     out.mkdir(parents=True, exist_ok=True)
     names = clean_names(names)
     if source.suffix == ".txt":
@@ -650,16 +738,16 @@ def run_pipeline(source: Path, out: Path, model: str = "medium", progress=lambda
         transcript = listen(source, model, len(names) if len(names) > 1 else 0, cache or out, progress, warn)
         progress("Averiguando quién es cada voz…")
         try:
-            transcript = name_voices(transcript, names, anthropic_key)
+            transcript = name_voices(transcript, names, llm)
         except Exception as e:  # "Voz 1" is still right, and can be renamed in the page
             print(f"name_voices: {type(e).__name__}: {e}", file=sys.stderr)
             warn("No se pudo averiguar el nombre de cada voz.")
         (out / "transcript.txt").write_text(transcript, encoding="utf-8")
-    items = extract_movies(transcript, progress, anthropic_key)
+    items = extract_movies(transcript, progress, llm)
     movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress)
     progress("Buscando relaciones entre las películas…")
     try:
-        relate_movies(movies, transcript, anthropic_key)
+        relate_movies(movies, transcript, llm)
     except Exception as e:  # the movies are the paid-for result: don't lose them over the map
         print(f"relate_movies: {type(e).__name__}: {e}", file=sys.stderr)
         warn("No se pudieron analizar los temas en común; el mapa solo muestra las personas que comparten.")
@@ -673,16 +761,20 @@ def main():
     ap.add_argument("-o", "--out", type=Path, help="output dir (default: ./out/<file name>)")
     ap.add_argument("--model", default="medium", help="faster-whisper model: small, medium, large-v3 (default medium)")
     ap.add_argument("--speakers", default="", help='everybody who speaks, e.g. "Fio, Calo" (default: find out)')
+    ap.add_argument("--llm", default=EXTRACT_MODEL, help=f"{', '.join(LLMS)} (default {EXTRACT_MODEL})")
     args = ap.parse_args()
 
-    for var in ("ANTHROPIC_API_KEY", "TMDB_API_KEY"):
+    llm = Llm(args.llm)
+    for var in (KEY_VARS[llm.provider], "TMDB_API_KEY"):
         if not os.environ.get(var):
             sys.exit(f"Missing env var {var}")
 
     out = args.out or Path("out") / args.audio.stem
     run_pipeline(args.audio, out, args.model, lambda m: print(f"\r{m:60}", end="", file=sys.stderr),
-                 names=args.speakers.split(","))
+                 names=args.speakers.split(","), llm=llm)
     print(f"\nDone: {out}/movies.md, movies.csv, movies.json", file=sys.stderr)
+    if llm.cost is not None:
+        print(f"{llm.info['name']} cost: ${llm.cost:.3f}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -133,11 +133,16 @@ h2{font-size:18px;margin:4px 0 12px}
       <option value="medium" selected>medium (recomendado)</option>
       <option value="large-v3">large-v3 (más preciso, lento)</option>
     </select>
+    <label for="llm">Modelo de IA que busca las películas</label>
+    <select name="llm" id="llm"></select>
+    <p id="cost" class="small mute" role="status" style="margin:8px 0 0"></p>
     <label for="sp">¿Quiénes hablan? <span class="small">(opcional: se deduce de la presentación; si lo completas, pon a todos, separados por comas)</span></label>
     <input type="text" id="sp" name="speakers" autocomplete="off" placeholder="Fio, Calo">
     <details id="keys"><summary>Claves API</summary>
       <div id="ak-field"><label for="ak">Anthropic API key <span class="small">(console.anthropic.com → API Keys, empieza por «sk-ant-api»)</span></label>
       <input type="password" id="ak" name="anthropic_api_key" autocomplete="off" placeholder="sk-ant-api03-…"></div>
+      <div id="gk-field"><label for="gk">Gemini API key <span class="small">(aistudio.google.com → Get API key)</span></label>
+      <input type="password" id="gk" name="gemini_api_key" autocomplete="off"></div>
       <div id="tk-field"><label for="tk">TMDB <span class="small">(themoviedb.org → Ajustes → API: «API Key» o «API Read Access Token»)</span></label>
       <input type="password" id="tk" name="tmdb_api_key" autocomplete="off" placeholder="eyJ… o 32 caracteres"></div>
     </details>
@@ -526,16 +531,20 @@ const view = $("#view");
 
 async function showNew() {
   view.replaceChildren($("#tpl-new").content.cloneNode(true));
-  try { // only ask for the keys the server doesn't have
-    const has = (await api("/api/config")).keys_on_server;
-    $("#ak-field").hidden = has.anthropic; $("#tk-field").hidden = has.tmdb;
-    $("#keys").hidden = has.anthropic && has.tmdb; $("#keys").open = !$("#keys").hidden;
-  } catch {}
+  try { config = await api("/api/config"); } catch {}
+  if (!$("#llm")) return; // user navigated away
+  let saved = "";
+  try { saved = localStorage.getItem("llm") || ""; } catch {}
+  $("#llm").innerHTML = config.llms.map(m => `<option value="${esc(m.id)}"></option>`).join("");
+  $("#llm").value = config.llms.some(m => m.id === saved) ? saved : config.default_llm;
+  $("#llm").onchange = () => { try { localStorage.setItem("llm", $("#llm").value); } catch {} showLlm(); };
+  length = null;
   const file = $("#file"), drop = $("#drop");
   drop.onclick = () => file.click();
   file.onchange = () => {
     $("#fname").textContent = file.files[0]?.name || "";
     if (file.files.length) { $("#link").value = ""; clearEpisodes(); }
+    measureFile(file.files[0]);
   };
   clearEpisodes();
   $("#link").oninput = clearEpisodes;
@@ -550,11 +559,65 @@ async function showNew() {
   if (lastResult) renderResult();
 }
 
+// ---------- LLM choice and what it will cost
+let config = {llms: [], keys_on_server: {}};
+let length = null; // of the chosen audio: {minutes} or, for a .txt, {chars}
+const usd = v => v < .01 ? "menos de US$0,01" : "US$" + v.toLocaleString("es", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+// Rough on purpose: the real cost depends on how much people talk and how many movies they name.
+// Mirrors the calls in podcast_movies.py: one per 30,000 characters, one for the relations, one for the voices' names.
+function estimate(m, {minutes, chars}) {
+  const today = new Date().toISOString().slice(0, 10), price = m.prices.filter(p => (p.from || "") <= today).at(-1);
+  if (!price) return null;
+  const text = chars ?? minutes * 1150, parts = Math.max(1, Math.ceil(text / 30000));
+  const calls = [...Array(parts).fill([text / parts + 4500, 5000]), [text + 6000, 4000]]; // [characters in, tokens out]
+  if (chars === undefined) calls.push([text + 2500, 1500]);
+  return calls.reduce((sum, [c, out]) => {
+    const tokens = c * m.tokens_per_char, p = price.over && tokens > price.over.tokens ? price.over : price;
+    return sum + (tokens * p.in + out * p.out) / 1e6;
+  }, 0);
+}
+
+function showLlm() {
+  const sel = $("#llm"), llm = config.llms.find(m => m.id === sel?.value);
+  if (!llm) return;
+  const known = length || {minutes: 60}, has = config.keys_on_server;
+  config.llms.forEach((m, i) => {
+    const cost = estimate(m, known);
+    sel.options[i].textContent = [m.name + (m.note ? ` (${m.note})` : ""), cost !== null && `≈ ${usd(cost)}`].filter(Boolean).join(" · ");
+  });
+  const cost = estimate(llm, known);
+  const what = !length ? "una hora de audio" : length.chars ? "esta transcripción" : `este episodio de ${Math.max(1, Math.round(length.minutes))} min`;
+  $("#cost").textContent = cost === null ? "" : `Costo estimado para ${what}: ≈ ${usd(cost)}. Es aproximado: puede salir la mitad o el doble.`;
+  $("#ak-field").hidden = llm.provider !== "anthropic" || has.anthropic;
+  $("#gk-field").hidden = llm.provider !== "google" || has.google;
+  $("#tk-field").hidden = has.tmdb;
+  $("#keys").hidden = has[llm.provider] && has.tmdb; $("#keys").open = !$("#keys").hidden;
+}
+
+function setLength(value) { length = value; showLlm(); }
+
+function choose(ep) { chosen = ep; setLength(ep?.minutes ? {minutes: ep.minutes} : null); }
+
+function measureFile(file) {
+  setLength(null);
+  if (!file) return;
+  if (/\.txt$/i.test(file.name)) return setLength({chars: file.size});
+  const audio = new Audio(), url = URL.createObjectURL(file);
+  const done = () => URL.revokeObjectURL(url);
+  audio.onloadedmetadata = () => {
+    done();
+    if ($("#file")?.files[0] === file && Number.isFinite(audio.duration)) setLength({minutes: audio.duration / 60});
+  };
+  audio.onerror = done; // unknown format: keep the price per hour
+  audio.preload = "metadata"; audio.src = url;
+}
+
 // ---------- episode from a link
 let search = 0; // only the latest search may touch the page
 const clearError = () => { if ($("#st").className === "err") $("#st").textContent = ""; };
 function clearEpisodes() {
-  search++; chosen = null; clearError();
+  search++; choose(null); clearError();
   $("#eps").innerHTML = ""; $("#linkst").textContent = ""; $("#find").disabled = false;
 }
 
@@ -583,8 +646,8 @@ async function findEpisodes() {
       <span>${esc(e.title)}<br><span class="small mute">${[e.podcast, e.date && fmtDate(e.date + "T12:00:00"), e.minutes && `${e.minutes} min`].filter(Boolean).map(esc).join(" · ")}</span></span>
     </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
   };
-  if (single) chosen = eps[0];
-  list.onchange = ev => { chosen = eps[Number(ev.target.value)]; clearError(); };
+  if (single) choose(eps[0]);
+  list.onchange = ev => { choose(eps[Number(ev.target.value)]); clearError(); };
   if ($("#epfilter")) {
     $("#epfilter").oninput = ev => draw(ev.target.value);
     $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
@@ -608,7 +671,7 @@ async function submitJob(ev) {
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
   const keys = new FormData();
-  for (const k of ["anthropic_api_key", "tmdb_api_key"]) keys.append(k, $("#f").elements[k].value);
+  for (const k of ["llm", "anthropic_api_key", "gemini_api_key", "tmdb_api_key"]) keys.append(k, $("#f").elements[k].value);
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   st.textContent = ep ? "Empezando…" : "Subiendo…";
@@ -622,8 +685,8 @@ async function submitJob(ev) {
     st.textContent = s.status;
     if (s.state === "running") return setTimeout(poll, 1500);
     go.disabled = false;
-    if (s.state === "error") { st.className = "err"; return; }
-    lastResult = {name: s.name, movies: s.movies, jobId: job.id, warning: s.warning};
+    if (s.state === "error") { st.className = "err"; if (s.cost) st.textContent += ` (${s.llm} ya gastó ${usd(s.cost)})`; return; }
+    lastResult = {name: s.name, movies: s.movies, jobId: job.id, warning: s.warning, cost: s.cost, llm: s.llm};
     renderResult();
   };
   poll();
@@ -646,6 +709,7 @@ async function renderResult() {
         ${r.jobId ? `<a class="btn alt" href="/files/${esc(r.jobId)}/transcript.txt">Transcripción</a>` : ""}
         <span id="savest" class="mute"></span>
       </p>
+      ${r.cost ? `<p class="small mute">Costo de ${esc(r.llm)}: ${usd(r.cost)}</p>` : ""}
       ${r.warning ? `<p class="small err">${esc(r.warning)}</p>` : ""}
     </div><div id="movies"></div>`;
   const show = () => mountMovies($("#movies"), r.movies, movies => { r.movies = movies; show(); });

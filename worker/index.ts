@@ -12,12 +12,14 @@
  */
 import { DurableObject } from "cloudflare:workers";
 import PAGE from "../static/index.html";
+import LLMS from "../static/llms.json";
 
 interface Env {
   APP: DurableObjectNamespace<App>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
   // Optional secrets (`wrangler secret put …`). The form asks visitors for whichever one is missing.
   ANTHROPIC_API_KEY?: string;
+  GEMINI_API_KEY?: string;
   TMDB_API_KEY?: string;
   WHISPER_MODEL?: string;
 }
@@ -25,7 +27,7 @@ interface Env {
 const PORT = 8080;
 const INSTANCE = "standard-3"; // 2 vCPU, 8 GiB: Whisper "medium" fits comfortably
 const IDLE_MS = 30 * 60 * 1000; // the results page polls, so a running job keeps it awake
-const PASS_THROUGH = ["ANTHROPIC_API_KEY", "TMDB_API_KEY", "WHISPER_MODEL"] as const;
+const PASS_THROUGH = ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "TMDB_API_KEY", "WHISPER_MODEL"] as const;
 const MAX_NAME = 120;
 const MAX_MOVIES = 1000;
 const MAX_BYTES = 2_000_000;
@@ -158,7 +160,15 @@ export class App extends DurableObject<Env> {
     const m = url.pathname.match(/^\/api\/lists(?:\/([\w-]+))?\/?$/);
     if (m) return this.lists(request, m[1]);
     if (url.pathname === "/api/config")
-      return json({ keys_on_server: { anthropic: !!this.env.ANTHROPIC_API_KEY, tmdb: !!this.env.TMDB_API_KEY } });
+      return json({
+        llms: LLMS,
+        default_llm: LLMS[0].id,
+        keys_on_server: {
+          anthropic: !!this.env.ANTHROPIC_API_KEY,
+          google: !!this.env.GEMINI_API_KEY,
+          tmdb: !!this.env.TMDB_API_KEY,
+        },
+      });
 
     try {
       await this.ensureRunning();

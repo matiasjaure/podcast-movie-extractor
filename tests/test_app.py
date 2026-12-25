@@ -51,12 +51,12 @@ class AppTest(unittest.TestCase):
         faster_whisper.audio.decode_audio = lambda path: []
         pm.transcribe = lambda audio, model, progress=None: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
         pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
-        pm.name_voices = lambda transcript, names, api_key=None: transcript
-        pm.extract_movies = lambda t, progress=None, api_key=None: [
+        pm.name_voices = lambda transcript, names, llm=None: transcript
+        pm.extract_movies = lambda t, progress=None, llm=None: [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
-        pm.relate_movies = lambda movies, transcript, api_key=None: None
+        pm.relate_movies = lambda movies, transcript, llm=None: None
         pm.Tmdb = FakeTmdb
-        pm.check_anthropic_key = lambda key=None: None
+        pm.Llm.check = lambda llm: None
         pm.check_tmdb_key = lambda key: None
         self.client = web.app.test_client()
 
@@ -72,7 +72,7 @@ class AppTest(unittest.TestCase):
 
             def create(self, **kw):
                 calls.append(kw)
-                return NS(stop_reason=stop, content=[NS(type="text", text=json.dumps(queue.pop(0)))])
+                return NS(stop_reason=stop, usage=NS(input_tokens=1000, output_tokens=2000), content=[NS(type="text", text=json.dumps(queue.pop(0)))])
 
         anthropic.Anthropic = FakeClient
         self.addCleanup(setattr, anthropic, "Anthropic", real)
@@ -232,7 +232,7 @@ class AppTest(unittest.TestCase):
         import anthropic
         import httpx2 as httpx
 
-        def bad_anthropic(key=None):
+        def bad_anthropic(llm):
             req = httpx.Request("GET", "https://api.anthropic.com/v1/models/x")
             raise anthropic.AuthenticationError("bad", response=httpx.Response(401, request=req), body=None)
 
@@ -241,14 +241,14 @@ class AppTest(unittest.TestCase):
 
         transcribed = []
         pm.transcribe = lambda *a, **k: transcribed.append(1) or ""
-        pm.check_anthropic_key = bad_anthropic
+        pm.Llm.check = bad_anthropic
         r = self.client.post("/api/check-keys", data={"anthropic_api_key": "sk-ant-api03-bad"})
         self.assertEqual(r.status_code, 400)
         self.assertIn("Anthropic rechazó", r.get_json()["error"])
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "ep.mp3")})
         self.assertEqual(r.status_code, 400)
 
-        pm.check_anthropic_key = lambda key=None: None
+        pm.Llm.check = lambda llm: None
         pm.check_tmdb_key = bad_tmdb
         r = self.client.post("/api/check-keys", data={})
         self.assertEqual(r.status_code, 400)
@@ -278,14 +278,54 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_config(self):
-        self.assertEqual(self.client.get("/api/config").get_json(),
-                         {"keys_on_server": {"anthropic": True, "tmdb": True}})
+        cfg = self.client.get("/api/config").get_json()
+        self.assertEqual(cfg["keys_on_server"], {"anthropic": True, "google": False, "tmdb": True})
+        self.assertIn(cfg["default_llm"], [m["id"] for m in cfg["llms"]])
         with mock.patch.dict(os.environ):
             del os.environ["ANTHROPIC_API_KEY"]
-            self.assertEqual(self.client.get("/api/config").get_json(),
-                             {"keys_on_server": {"anthropic": False, "tmdb": True}})
+            self.assertFalse(self.client.get("/api/config").get_json()["keys_on_server"]["anthropic"])
             r = self.client.post("/api/check-keys", data={"anthropic_api_key": "sk-ant-api03-x"})
             self.assertEqual(r.get_json(), {"ok": True})  # TMDB comes from the server
+
+    def test_gemini_needs_only_its_own_key(self):
+        def check(**data):
+            return self.client.post("/api/check-keys", data=data).get_json()
+        gemini = "gemini-3.5-flash-lite"
+        self.assertIn("GEMINI_API_KEY", check(llm=gemini)["error"])
+        self.assertIn("cambiadas", check(llm=gemini, gemini_api_key="sk-ant-api03-x")["error"])
+        with mock.patch.dict(os.environ):
+            del os.environ["ANTHROPIC_API_KEY"]
+            self.assertEqual(check(llm=gemini, gemini_api_key="k", anthropic_api_key="junk"), {"ok": True})
+        self.assertIn("no está disponible", check(llm="gpt-x")["error"])
+
+    def test_gemini_answers_and_cost(self):
+        sent = []
+
+        def answer(reason="STOP"):
+            return {"candidates": [{"finishReason": reason, "content": {"parts": [
+                {"text": "pensando", "thought": True}, {"text": '{"movies": '}, {"text": "[]}"}]}}],
+                "usageMetadata": {"promptTokenCount": 1_000_000, "candidatesTokenCount": 100_000, "thoughtsTokenCount": 100_000}}
+        with mock.patch.object(pm, "_gemini", lambda path, key, body: sent.append((path, key, body)) or answer()):
+            llm = pm.Llm("gemini-3.5-flash-lite", "k")
+            self.assertEqual(llm.ask_json("p", pm.EXTRACT_SCHEMA, "x"), {"movies": []})
+        self.assertEqual(sent[0][:2], ("gemini-3.5-flash-lite:generateContent", "k"))
+        self.assertNotIn("anyOf", json.dumps(sent[0][2]))
+        self.assertAlmostEqual(llm.cost, 0.3 + 0.2 * 2.5)  # thoughts are billed as output
+        for reason, error in (("MAX_TOKENS", "se cortó"), ("SAFETY", "rechazó"), ("OTHER", "OTHER")):
+            with mock.patch.object(pm, "_gemini", lambda *a, r=reason: answer(r)), self.assertRaisesRegex(RuntimeError, error):
+                pm.Llm("gemini-3.5-flash-lite", "k").ask_json("p", pm.EXTRACT_SCHEMA, "x")
+
+    def test_prices_change_with_date_and_length(self):
+        def cost(model, tokens, day):
+            llm = pm.Llm(model, "k")
+            with mock.patch.object(pm, "date") as d:
+                d.today().isoformat.return_value = day
+                llm._spend(tokens, 0)
+            return round(llm.cost, 6)
+        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, "2026-12-31"), 0.75)
+        self.assertEqual(cost("gemini-3.8-flash", 1_000_000, "2027-01-01"), 1.5)
+        self.assertEqual(cost("claude-haiku-5-5", 100_000, "2027-01-01"), 0.01)
+        self.assertEqual(cost("claude-haiku-5-5", 200_000, "2027-01-01"), 0.1)
 
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})
