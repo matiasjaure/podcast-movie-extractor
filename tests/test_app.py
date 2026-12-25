@@ -1,10 +1,11 @@
 """Smoke tests with the slow/paid steps stubbed out. Run: python -m unittest"""
 import io
+import json
 import os
 import sys
 import time
 import unittest
-import unittest.mock
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,9 +14,10 @@ import tempfile  # noqa: E402
 os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfile.mkdtemp())
 
 import app as web  # noqa: E402
+import podcast_import as pi  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
-EXTRACT = pm.extract_movies  # the real one, before tests stub it
+EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
 
 
 DETAILS = {
@@ -45,17 +47,115 @@ class FakeTmdb:
 
 class AppTest(unittest.TestCase):
     def setUp(self):
-        pm.transcribe = lambda audio, model, progress=None: "hablamos de Chihiro"
+        import faster_whisper.audio
+        faster_whisper.audio.decode_audio = lambda path: []
+        pm.transcribe = lambda audio, model, progress=None: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
+        pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
+        pm.name_voices = lambda transcript, names, api_key=None: transcript
         pm.extract_movies = lambda t, progress=None, api_key=None: [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
+        pm.relate_movies = lambda movies, transcript, api_key=None: None
         pm.Tmdb = FakeTmdb
         pm.check_anthropic_key = lambda key=None: None
         pm.check_tmdb_key = lambda key: None
         self.client = web.app.test_client()
 
-    def test_parse_json_array(self):
-        self.assertEqual(pm.parse_json_array('ok [{"a": 1}] done'), [{"a": 1}])
-        self.assertEqual(pm.parse_json_array("no json"), [])
+    def claude(self, *answers, stop="end_turn"):
+        """Replaces the Anthropic client; returns the list of calls it receives."""
+        import anthropic
+        from types import SimpleNamespace as NS
+        calls, queue, real = [], list(answers), anthropic.Anthropic
+
+        class FakeClient:
+            def __init__(self, api_key=None):
+                self.messages = self
+
+            def create(self, **kw):
+                calls.append(kw)
+                return NS(stop_reason=stop, content=[NS(type="text", text=json.dumps(queue.pop(0)))])
+
+        anthropic.Anthropic = FakeClient
+        self.addCleanup(setattr, anthropic, "Anthropic", real)
+        return calls
+
+    def test_quotes_come_from_the_transcript(self):
+        f = pm.QuoteFinder("[0:00:05] Hola a todos\n[0:12:34] la verdad, Coco me hizo\n[0:12:40] llorar muchísimo ayer")
+        self.assertEqual(f.find("Coco me hizo llorar muchisimo"), None)  # only 4 words in a row match
+        self.assertEqual(f.find("La verdad Coco me hizo LLORAR un montón"),
+                         {"time": "0:12:34", "speaker": "", "quote": "la verdad, Coco me hizo llorar muchísimo ayer"})
+        self.assertIsNone(f.find("una frase que nadie dijo jamás en el programa"))
+        self.assertEqual(pm.QuoteFinder("uno dos tres cuatro cinco").find("uno dos tres cuatro cinco")["time"], "")
+        self.assertEqual(pm.timestamp(3725.9), "1:02:05")
+
+    def test_relate_movies(self):
+        movies = [pm.Movie("A", tmdb_id=1), pm.Movie("B", tmdb_id=2), pm.Movie("?", matched=False)]
+        self.claude({"themes": [{"name": "duelo", "movies": [1, 2, 9], "why": "w"},
+                                {"name": "solo", "movies": [1, 3], "why": "w"}],  # 3 isn't a matched movie
+                     "links": [{"a": 1, "b": 2, "kind": "podcast", "why": "x"},
+                               {"a": 2, "b": 1, "kind": "podcast", "why": "repetida"},
+                               {"a": 1, "b": 1, "kind": "saga", "why": "x"}, {"a": 1, "b": 7, "kind": "saga", "why": "x"}]})
+        RELATE(movies, "t")
+        self.assertEqual([m.themes for m in movies], [[{"name": "duelo", "why": "w"}]] * 2 + [[]])
+        self.assertEqual([m.relations for m in movies], [[{"to": 2, "kind": "podcast", "why": "x"}], [], []])
+
+    def test_relations_failure_keeps_the_movies(self):
+        def boom(*a):
+            raise RuntimeError("x")
+        pm.relate_movies = boom
+        warnings = []
+        src = Path(tempfile.mkdtemp()) / "t.txt"
+        src.write_text("hola")
+        movies = pm.run_pipeline(src, src.parent / "out", warn=warnings.append)
+        self.assertEqual((len(movies), len(warnings)), (1, 1))
+
+    def test_same_movie_under_two_names_is_merged(self):
+        def op(who, score, says):
+            return {"speaker": who, "sentiment": score, "says": says}
+        item = {"title_mentioned": "Chihiro", "context": "c", "opinions": [op("Fio", 1, "a")],
+                "mentions": [{"time": "", "speaker": "Fio", "quote": "a"}]}
+        other = item | {"title_mentioned": "El viaje", "opinions": [op("Fio", 0.5, "b"), op("Calo", -0.25, "c")],
+                        "mentions": [{"time": "", "speaker": "Calo", "quote": "b"}]}
+        (m,) = pm.resolve([item, other], FakeTmdb(""))
+        self.assertEqual(m.opinions, [op("Fio", 0.75, "a b"), op("Calo", -0.25, "c")])
+        self.assertEqual((m.sentiment, len(m.mentions)), (0.25, 2))
+        self.assertIsNone(pm.overall([]))
+
+    def test_words_are_given_to_voices(self):
+        words = [[[0, 1, "hola"], [1, 2, "Calo"], [2.1, 3, "hola"], [3, 4, "Fio"]], [[61, 62, "sigo"], [62, 63, "yo"]]]
+        turns = [[0, 2, 7], [2.2, 50, 3], [60, 70, 7]]
+        self.assertEqual(pm.label_words(words, turns),
+                         "[0:00:00] Voz 1: hola Calo\n[0:00:02] Voz 2: hola Fio\n[0:01:01] Voz 1: sigo yo")
+        self.assertEqual(pm.label_words(words[1:], []), "[0:01:01] sigo yo")
+
+    def test_voices_get_names(self):
+        t = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola, dijo Voz 1: chau\n[0:00:03] Voz 10: hola"
+        self.claude({"voices": [{"voice": 1, "name": "fio"}, {"voice": 2, "name": None}, {"voice": 99, "name": "X"}]})
+        self.assertEqual(NAME(t, ["Fio"]), t.replace("] Voz 1:", "] Fio:"))  # only the label, not the text
+        two = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola"
+        self.claude({"voices": [{"voice": 1, "name": "Fio"}, {"voice": 2, "name": None}]})
+        self.assertIn("] Calo: hola", NAME(two, ["Fio", "Calo"]))  # the one left over
+        self.assertEqual(pm.clean_names([" Fio ", "", "Ca:lo", "Fio"]), ["Fio", "Ca lo"])
+
+    def test_quotes_and_opinions_keep_their_speaker(self):
+        t = ("[0:00:01] Fio: a mí Coco me hizo llorar muchísimo la verdad ¿a vos?\n"
+             "[0:00:09] Calo: no, para nada\n[0:00:12] Fio: qué raro")
+        self.assertEqual(pm.speakers_in(t), {"Fio", "Calo"})
+        self.assertEqual(pm.speakers_in("Dijo: hola\nFio: a\nFio: b\nFio: c"), {"Fio"})  # plain .txt
+        q = pm.QuoteFinder(t, {"Fio", "Calo"}).find("Coco me hizo llorar muchísimo la verdad ¿a vos? no, para nada")
+        self.assertEqual((q["speaker"], q["quote"]), ("Fio", "Coco me hizo llorar muchísimo la verdad ¿a vos?"))
+        self.claude({"movies": [{"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c", "quotes": [],
+                                 "opinions": [{"speaker": "Fio", "sentiment": 0.9, "says": "s"},
+                                              {"speaker": "Inventado", "sentiment": -1, "says": "s"}]}]})
+        self.assertEqual([o["speaker"] for o in EXTRACT(t)[0]["opinions"]], ["Fio", ""])
+
+    def test_failed_voice_separation_keeps_the_transcript(self):
+        def boom(*a):
+            raise RuntimeError("x")
+        pm.diarize = boom
+        warnings, out = [], Path(tempfile.mkdtemp())
+        pm.run_pipeline(Path("ep.mp3"), out, warn=warnings.append)
+        self.assertEqual((out / "transcript.txt").read_text(), "[0:00:00] hablamos de Chihiro")
+        self.assertEqual(len(warnings), 1)
 
     def test_mp3_upload_end_to_end(self):
         self.assertEqual(self.client.get("/").status_code, 200)
@@ -107,31 +207,18 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.client.put("/api/lists/missing", json={"name": "x"}).status_code, 404)
 
     def test_extract_uses_haiku_and_reports_truncation(self):
-        import anthropic
-        from types import SimpleNamespace as NS
-        calls = []
-
-        class FakeClient:
-            def __init__(self, api_key=None):
-                self.messages = self
-
-            def create(self, **kw):
-                calls.append(kw)
-                text = '[{"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c"}]'
-                return NS(stop_reason=self.stop, content=[NS(type="text", text=text)])
-
-        real_extract, real_client = EXTRACT, anthropic.Anthropic
-        anthropic.Anthropic = FakeClient
-        try:
-            FakeClient.stop = "end_turn"
-            self.assertEqual(real_extract("hablamos de Coco")[0]["title_original"], "Coco")
-            self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
-            self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
-            FakeClient.stop = "max_tokens"
-            with self.assertRaisesRegex(RuntimeError, "se cortó"):
-                real_extract("hablamos de Coco")
-        finally:
-            anthropic.Anthropic = real_client
+        coco = {"title_original": "Coco", "title_mentioned": "Coco", "year": 2017, "context": "c",
+                "quotes": ["ayer hablamos de Coco y lloramos", "esto no se dijo nunca en el podcast"],
+                "opinions": [{"speaker": None, "sentiment": 3, "says": "r"}]}
+        calls = self.claude({"movies": [coco]})
+        (m,) = EXTRACT("[0:00:01] ayer hablamos de Coco y lloramos")
+        self.assertEqual((m["title_original"], m["opinions"][0]["sentiment"]), ("Coco", 1))
+        self.assertEqual(m["mentions"], [{"time": "0:00:01", "speaker": "", "quote": "ayer hablamos de Coco y lloramos"}])
+        self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
+        self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
+        self.claude({"movies": []}, stop="max_tokens")
+        with self.assertRaisesRegex(RuntimeError, "se cortó"):
+            EXTRACT("hablamos de Coco")
 
     def test_rejects_swapped_keys(self):
         for ak, tk in (("eyJhbGciOi.tmdb", "x"), ("sk-ant-api03-x", "sk-ant-api03-abc")):
@@ -180,8 +267,8 @@ class AppTest(unittest.TestCase):
 
     def test_retry_reuses_transcript(self):
         calls = []
-        pm.transcribe = lambda audio, model, progress=None: calls.append(1) or "hablamos de Chihiro"
-        audio = b"same audio bytes for cache test"
+        pm.transcribe = lambda audio, model, progress=None: calls.append(1) or [[[0, 1, "Chihiro"]]]
+        audio = f"same audio bytes {time.time()}".encode()  # unique: the cache outlives the test run
         for _ in range(2):
             job_id = self.client.post("/api/jobs", data={"file": (io.BytesIO(audio), "ep.mp3")}).get_json()["id"]
             for _ in range(50):
@@ -193,7 +280,7 @@ class AppTest(unittest.TestCase):
     def test_config(self):
         self.assertEqual(self.client.get("/api/config").get_json(),
                          {"keys_on_server": {"anthropic": True, "tmdb": True}})
-        with unittest.mock.patch.dict(os.environ):
+        with mock.patch.dict(os.environ):
             del os.environ["ANTHROPIC_API_KEY"]
             self.assertEqual(self.client.get("/api/config").get_json(),
                              {"keys_on_server": {"anthropic": False, "tmdb": True}})
@@ -203,6 +290,51 @@ class AppTest(unittest.TestCase):
     def test_rejects_unknown_extension(self):
         r = self.client.post("/api/jobs", data={"file": (io.BytesIO(b"x"), "evil.exe")})
         self.assertEqual(r.status_code, 400)
+
+    def wait(self, job_id):
+        for _ in range(50):
+            s = self.client.get(f"/api/jobs/{job_id}").get_json()
+            if s["state"] != "running":
+                return s
+            time.sleep(0.1)
+        self.fail("job still running")
+
+    def test_import_job_downloads_once_and_keeps_few(self):
+        url, urls, heard = f"https://cdn.example/{time.time()}", [], []
+
+        def fake_download(u, dest, max_mb, progress=None):
+            urls.append(u)
+            dest.write_bytes(b"audio")
+        pm.transcribe = lambda audio, model, progress=None: heard.append(1) or [[[0, 1, "Chihiro"]]]
+
+        def run(u):
+            r = self.client.post("/api/jobs", data={"episode_url": u, "episode_name": "277: ¿Título?"})
+            s = self.wait(r.get_json()["id"])
+            self.assertEqual((s["state"], s["name"]), ("done", "277: ¿Título?"), s)
+        with mock.patch.object(pi, "download", fake_download), mock.patch.object(web, "KEEP_IMPORTS", 2), \
+                mock.patch.object(web, "IMPORTS", Path(tempfile.mkdtemp())):
+            run(url)
+            run(url)
+            self.assertEqual((urls, len(heard)), ([url], 1))  # the second run reused audio and transcript
+            run(url + "b")
+            run(url + "c")
+            self.assertEqual(len(list(web.IMPORTS.iterdir())), 2)
+            run(url)  # was deleted: downloaded and transcribed again
+            self.assertEqual((len(urls), len(heard)), (4, 4))
+
+    def test_import_job_blocks_internal_address(self):
+        r = self.client.post("/api/jobs", data={"episode_url": "http://127.0.0.1:1/a.mp3"})
+        s = self.wait(r.get_json()["id"])
+        self.assertEqual((s["state"], s["status"]), ("error", "Ese enlace apunta a una dirección no permitida."))
+        r = self.client.post("/api/jobs", data={"episode_url": "file:///etc/passwd"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_episodes_route_errors(self):
+        for body in ({}, [], {"url": 3}, {"url": " "}, {"url": "http://localhost/feed"},
+                     {"url": "https://open.spotify.com/show/0kDiyuvAenuLfFmXMcJxeq"}, {"url": "http://["}):
+            r = self.client.post("/api/episodes", json=body)
+            self.assertEqual(r.status_code, 400, body)
+            self.assertTrue(r.get_json()["error"])
 
 
 if __name__ == "__main__":

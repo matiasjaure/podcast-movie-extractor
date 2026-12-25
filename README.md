@@ -4,12 +4,23 @@ Website that takes a Spanish podcast (**.mp3**, .m4a, .wav…), transcribes it, 
 (Spanish or English titles) and shows each one with poster, synopsis, director, writers, cast, genres, runtime,
 TMDB rating, trailer and **IMDb** / **Letterboxd** / TMDB links.
 
+Each movie also shows **what the podcast says about it**: context, verbatim quotes with their minute and speaker, and a
+−1…+1 gauge of each person's opinion. Voices are told apart by sound; Claude then works out their names, mainly from the introductions at the start.
+Writing the names in the form ("Fio, Calo") helps, and they can be corrected afterwards under "Quiénes hablan". The **relationship map** links the movies through shared themes, shared people and direct relations
+(compared in the episode, influence, saga). Themes and relations come from Claude; shared people come from the TMDB credits,
+so lists saved by older versions still get a (simpler) map.
+
 Results can be **saved as named lists** ("Mis listas"), reopened later, renamed, merged (add a new episode's movies to an
 existing list, without duplicates), edited (remove movies) and exported as a CSV you can import into Letterboxd.
 
 ```
-audio ──faster-whisper (es)──▶ transcript ──Claude──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
+audio ──faster-whisper (es) + sherpa-onnx (voices)──▶ transcript ──Claude──▶ titles ──TMDB──▶ IMDb ids ──▶ table · movies.csv · movies.md
 ```
+
+Paste an episode link or upload the file. Links can be:
+- **Spotify episode**: only its title is read from Spotify (audio can't be downloaded from there). The audio comes from the
+  podcast's public RSS feed, found through Apple's podcast directory. Spotify exclusives won't be found: upload the file.
+- **Apple Podcasts** episode or show, an **RSS feed** (pick an episode from the list) or a **direct audio URL**.
 
 ## What you need
 | | Where | Cost |
@@ -47,6 +58,7 @@ npx wrangler secret put ANTHROPIC_API_KEY    # optional, see the warning below
   request. A job that is running while you deploy is lost (the old instance just sleeps). Saved lists are unaffected.
 - API keys are checked before the upload starts (`POST /api/check-keys`), so a bad key fails in about a second.
 - Uploads go through the Worker, which caps request bodies at 100 MB (the app allows 95 MB). A 1 h mp3 at 128 kbps is ~57 MB.
+  Episodes imported from a link are downloaded by the container, so only `MAX_IMPORT_MB` (default 300) applies to them.
 - The Whisper model is baked into the image (`--build-arg WHISPER_MODEL=small` for a smaller, faster one).
 
 ### Any Docker host (Render, Railway, Fly.io, VPS)
@@ -54,6 +66,7 @@ Deploy the repo as a **Docker** service and set `ANTHROPIC_API_KEY` and `TMDB_AP
 The app listens on `$PORT`; health check: `/healthz`.
 
 - **RAM**: Whisper `small` ≈ 1 GB, `medium` ≈ 2–3 GB, `large-v3` ≈ 4–5 GB.
+- **Telling voices apart** adds roughly 10% of the audio's length on 4 cores.
 - **Speed (CPU)**: `medium` takes roughly the length of the audio; `small` about 3× faster.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
@@ -80,6 +93,7 @@ Letterboxd's API is invite-only, so lists can't be created automatically. After 
 ## Command line
 ```bash
 python podcast_movies.py episodio.mp3        # -> out/episodio/{transcript.txt,movies.md,movies.csv,movies.json}
+python podcast_movies.py episodio.mp3 --speakers "Fio, Calo"   # everybody who speaks
 python podcast_movies.py transcript.txt      # skip transcription
 ```
 

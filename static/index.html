@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Podcast → Películas</title>
 <style>
-:root{--bg:#14181c;--card:#1f252b;--card2:#283038;--fg:#e8ecef;--mute:#8a96a0;--line:#8883;--acc:#00c030;--acc-fg:#04130a;--imdb:#f5c518;--err:#ff6b6b;--chip:#2c3440}
-@media(prefers-color-scheme:light){:root{--bg:#f4f5f7;--card:#fff;--card2:#eef1f4;--fg:#1a1d21;--mute:#5d6873;--acc:#00a028;--acc-fg:#fff;--imdb:#9a7400;--chip:#e6eaee;--err:#c62828}}
+:root{--bg:#14181c;--card:#1f252b;--card2:#283038;--fg:#e8ecef;--mute:#8a96a0;--line:#8883;--acc:#00c030;--acc-fg:#04130a;--imdb:#f5c518;--err:#ff6b6b;--chip:#2c3440;--pos:#338ced;--neg:#eb6263;--mid:#4a5560}
+@media(prefers-color-scheme:light){:root{--bg:#f4f5f7;--card:#fff;--card2:#eef1f4;--fg:#1a1d21;--mute:#5d6873;--acc:#00a028;--acc-fg:#fff;--imdb:#9a7400;--chip:#e6eaee;--err:#c62828;--pos:#257de0;--neg:#ec4647;--mid:#d3d9df}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
@@ -42,7 +42,53 @@ details{margin-top:12px;color:var(--mute)}
 .tagline{font-style:italic;color:var(--mute);margin:4px 0}
 dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:8px 0;font-size:13px}
 dt{color:var(--mute)} dd{margin:0}
-.mention{border-left:3px solid var(--acc);padding:4px 10px;font-size:13px;color:var(--mute);margin:8px 0}
+.mention{background:var(--card2);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:14px}
+.mention h4{margin:0 0 4px;font-size:13px;color:var(--mute);font-weight:600}
+.mention p{margin:0 0 8px}
+.mention blockquote{margin:8px 0 0;padding-left:10px;border-left:2px solid var(--mute);color:var(--mute);font-size:13px}
+.mention time{color:var(--fg);font-variant-numeric:tabular-nums;font-weight:600;margin-right:4px}
+.senti{margin:10px 0;max-width:420px}
+.senti-h{display:flex;justify-content:space-between;gap:8px;font-size:13px}
+.senti-bar{position:relative;height:8px;border-radius:4px;margin:7px 0 5px;background:linear-gradient(90deg,var(--neg),var(--mid) 50%,var(--pos))}
+.senti-bar.none{background:none;border:1px dashed var(--mute)}
+.senti-bar i{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--fg);border:3px solid var(--card2)}
+.senti-ends{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
+.who{display:grid;grid-template-columns:minmax(52px,auto) 1fr auto;gap:0 10px;align-items:center;margin-top:8px;font-size:13px}
+.who .says{grid-column:2/-1;color:var(--mute)}
+.voices{margin:0 0 12px}
+.voices .row{margin-top:8px}
+.voices input{flex:0 1 150px;min-width:110px}
+.tabs{display:flex;gap:6px;margin:0 0 12px}
+.tabs button{background:var(--card);color:var(--fg);border-radius:999px;font-weight:400}
+.tabs button[aria-pressed=true]{background:var(--fg);color:var(--bg);font-weight:600}
+.flash{outline:2px solid var(--acc);outline-offset:2px}
+/* The map is a night sky in both themes. */
+.sky{--ink:#e8eef6;--ink2:#9fb0c4;--person:#d28e05;--theme:#00a888;--pos:#338ced;--neg:#eb6263;--mid:#7d8b9b;--card2:#1b2738;--fg:#e8eef6;--mute:#9fb0c4;
+  background:#0d1420;color:var(--ink);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 290px}
+.sky-map{overflow:auto;max-height:78vh;min-width:0}
+.sky svg{display:block;margin:auto}
+.sky-side{padding:16px;border-left:1px solid #ffffff1f;font-size:14px;overflow:auto;max-height:78vh}
+.sky-side h3{margin:0 0 2px;font-size:17px}
+.sky-side ul{list-style:none;margin:12px 0;padding:0}
+.sky-side li{padding:9px 0;border-top:1px solid #ffffff1f}
+.sky-side li button,.sky-side .link{background:none;color:var(--ink);padding:0;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.sky-side .kind{display:block;font-size:12px;color:var(--ink2)}
+.sky-legend{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid #ffffff1f;font-size:12px;color:var(--ink2)}
+.sky-legend span{display:inline-flex;align-items:center;gap:6px}
+.sky-legend svg{flex:none}
+.node{cursor:pointer;outline:none;transition:opacity .2s}
+.node text{font-size:11px;fill:var(--ink);text-anchor:middle;paint-order:stroke;stroke:#0d1420;stroke-width:4px;stroke-linejoin:round}
+.node.hub text{font-size:12px;font-style:italic}
+.node .focus{fill:none;stroke:none}
+.node:focus-visible .focus,.node.on .focus{stroke:var(--ink);stroke-width:2}
+.edge{fill:none;stroke-width:1.5;opacity:.6;transition:opacity .2s;stroke-dasharray:1;animation:draw 1.1s ease-out backwards}
+.edge.film{stroke:var(--ink);stroke-width:2;opacity:.85}
+.focusing .node:not(.near){opacity:.16}
+.focusing .edge{opacity:.06}
+.focusing .edge.near{opacity:1}
+@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){.edge{animation:none}.node,.edge{transition:none}}
+@media(max-width:760px){.sky{grid-template-columns:1fr}.sky-side{border-left:0;border-top:1px solid #ffffff1f;max-height:none}.sky-map{max-height:64vh}}
 .links{display:flex;gap:12px;flex-wrap:wrap;font-size:14px;font-weight:600}
 .links a.imdb{color:var(--imdb)}
 .x{position:absolute;top:10px;right:10px;background:transparent;color:var(--mute);border:0;font-size:20px;padding:2px 8px}
@@ -53,6 +99,11 @@ dt{color:var(--mute)} dd{margin:0}
 .listcard b{display:block}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .toolbar input{flex:1;min-width:180px}
+.episodes{max-height:300px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px}
+.episodes label{display:flex;gap:10px;align-items:flex-start;margin:0;padding:9px 12px;color:var(--fg);font-size:14px;cursor:pointer}
+.episodes label+label{border-top:1px solid var(--line)}
+.episodes label:has(:checked){background:var(--card2)}
+.episodes input{margin-top:4px}
 h2{font-size:18px;margin:4px 0 12px}
 @media(max-width:560px){.movie{grid-template-columns:84px 1fr;gap:12px}.movie img,.movie .noposter{width:84px}}
 </style>
@@ -67,8 +118,13 @@ h2{font-size:18px;margin:4px 0 12px}
 </main>
 
 <template id="tpl-new">
-  <p class="mute">Sube un podcast en español (.mp3, .m4a…) y obtén las películas que se mencionan, con toda su información.</p>
+  <p class="mute">Pega el enlace de un podcast en español o sube el audio (.mp3, .m4a…) y obtén las películas que se mencionan, con toda su información.</p>
   <form id="f" class="card">
+    <label for="link" style="margin-top:0">Enlace del episodio (Spotify, Apple Podcasts, RSS o audio)</label>
+    <div class="row"><input type="text" id="link" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/episode/…"><button type="button" class="alt" id="find">Buscar</button></div>
+    <p id="linkst" class="small mute" role="status" style="margin:8px 0 0"></p>
+    <div id="eps"></div>
+    <p class="mute small" style="text-align:center;margin:12px 0">o sube el archivo</p>
     <div class="drop" id="drop">Arrastra el audio aquí o haz clic<br><span class="mute" id="fname"></span>
       <input type="file" id="file" name="file" accept=".mp3,.m4a,.wav,.ogg,.flac,audio/*,.txt" hidden></div>
     <label for="model">Modelo de transcripción</label>
@@ -77,6 +133,8 @@ h2{font-size:18px;margin:4px 0 12px}
       <option value="medium" selected>medium (recomendado)</option>
       <option value="large-v3">large-v3 (más preciso, lento)</option>
     </select>
+    <label for="sp">¿Quiénes hablan? <span class="small">(opcional: se deduce de la presentación; si lo completas, pon a todos, separados por comas)</span></label>
+    <input type="text" id="sp" name="speakers" autocomplete="off" placeholder="Fio, Calo">
     <details id="keys"><summary>Claves API</summary>
       <div id="ak-field"><label for="ak">Anthropic API key <span class="small">(console.anthropic.com → API Keys, empieza por «sk-ant-api»)</span></label>
       <input type="password" id="ak" name="anthropic_api_key" autocomplete="off" placeholder="sk-ant-api03-…"></div>
@@ -103,6 +161,285 @@ const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("es", {day: "numer
 const hm = min => min ? `${Math.floor(min / 60)} h ${min % 60} min` : "";
 
 let lastResult = null; // {name, movies, jobId}
+let chosen = null; // episode picked from a link: {title, podcast, date, minutes, audio_url}
+
+// ---------- what the podcast says about a movie
+function sentimentLabel(v) {
+  return v >= .6 ? "Muy positiva" : v >= .2 ? "Positiva" : v > -.2 ? "Mixta o tibia" : v > -.6 ? "Negativa" : "Muy negativa";
+}
+const signed = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toLocaleString("es", {maximumFractionDigits: 1});
+const clampScore = v => Math.max(-1, Math.min(1, Number(v) || 0));
+const gauge = (v, who) => `<div class="senti-bar" role="img" aria-label="${who ? esc(who) + ": " : ""}${sentimentLabel(v)}, ${signed(v)} en una escala de −1 a +1"><i style="left:${(v + 1) * 50}%"></i></div>`;
+// sentiment: number -1..1 · null = named without an opinion · undefined = list saved before this existed
+function sentimentHtml(m) {
+  if (m.sentiment === undefined) return "";
+  if (m.sentiment === null) return `<div class="senti"><div class="senti-h"><b>Sin opinión</b><span class="mute">solo se la nombra</span></div><div class="senti-bar none"></div></div>`;
+  const v = clampScore(m.sentiment), ops = (m.opinions || []).filter(o => o.speaker);
+  const scores = ops.map(o => clampScore(o.sentiment)), split = ops.length > 1 && Math.max(...scores) - Math.min(...scores) >= .8;
+  const ends = `<div class="senti-ends"><span>La detestan</span><span>Les encanta</span></div>`;
+  if (!ops.length) {
+    const why = (m.opinions || []).map(o => o.says).join(" ") || m.sentiment_reason;
+    return `<div class="senti"><div class="senti-h"><b>Opinión ${sentimentLabel(v).toLowerCase()}</b><span class="mute">${signed(v)}</span></div>
+      ${gauge(v)}${ends}${why ? `<div class="small">${esc(why)}</div>` : ""}</div>`;
+  }
+  return `<div class="senti">
+    <div class="senti-h"><b>${split ? "Opiniones divididas" : `Opinión ${sentimentLabel(v).toLowerCase()}`}</b>${ops.length > 1 ? `<span class="mute">promedio ${signed(v)}</span>` : ""}</div>
+    ${ops.map((o, i) => `<div class="who"><b>${esc(o.speaker)}</b>${gauge(scores[i], o.speaker)}<span class="mute">${signed(scores[i])}</span>${o.says ? `<div class="says">${esc(o.says)}</div>` : ""}</div>`).join("")}
+  </div>`;
+}
+function mentionHtml(m) {
+  const quotes = (m.mentions || []).map(q => `<blockquote>${q.time ? `<time>${esc(q.time.replace(/^0:/, ""))}</time>` : ""}${q.speaker ? `<b>${esc(q.speaker)}:</b> ` : ""}«…${esc(q.quote)}…»</blockquote>`).join("");
+  if (!m.mentioned_as && !m.context && !quotes) return "";
+  return `<section class="mention"><h4>En el podcast${m.mentioned_as ? `, como «${esc(m.mentioned_as)}»` : ""}</h4>
+    ${m.context ? `<p>${esc(m.context)}</p>` : ""}${sentimentHtml(m)}${quotes}</section>`;
+}
+// ---------- who is who
+const speakersOf = movies => [...new Set(movies.flatMap(m => [...(m.opinions || []), ...(m.mentions || [])].map(x => x.speaker)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
+const average = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+function mergeOpinions(opinions) { // one per person
+  const by = new Map();
+  for (const o of opinions) by.set(o.speaker, [...(by.get(o.speaker) || []), o]);
+  return [...by].map(([speaker, os]) => ({speaker, sentiment: average(os.map(o => o.sentiment)), says: [...new Set(os.map(o => o.says).filter(Boolean))].join(" ")}));
+}
+// names: {old: new}. All at once, so two people can be swapped; also inside the sentences written about them.
+function renameSpeakers(movies, names) {
+  const olds = Object.keys(names).sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!olds.length) return movies;
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${olds.join("|")})(?![\\p{L}\\p{N}])`, "gu");
+  const text = t => t && String(t).replace(re, n => names[n]), who = n => Object.hasOwn(names, n) ? names[n] : n;
+  return movies.map(m => ({...m, context: text(m.context),
+    ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker)}))}),
+    ...(m.opinions && {opinions: mergeOpinions(m.opinions.map(o => ({...o, speaker: who(o.speaker), says: text(o.says)})))}),
+    ...(m.relations && {relations: m.relations.map(l => ({...l, why: text(l.why)}))})}));
+}
+// Adds a new episode's movies to a saved list; one already there gains the new quotes, opinions and relations.
+function mergeMovies(current, added) {
+  const key = m => m.tmdb_id || m.title;
+  const union = (a, b, id) => [...new Map([...(a || []), ...(b || [])].map(x => [id(x), x])).values()];
+  const known = new Set(current.flatMap(m => (m.mentions || []).map(q => q.quote)));
+  const sameEpisode = added.some(m => (m.mentions || []).some(q => known.has(q.quote)));
+  if (!sameEpisode) { // "Voz 1" of two episodes are different people
+    const taken = speakersOf(current).map(n => Number(n.match(/^Voz (\d+)$/)?.[1] || 0)), base = Math.max(0, ...taken);
+    if (base) added = renameSpeakers(added, Object.fromEntries(speakersOf(added).filter(n => /^Voz \d+$/.test(n)).map(n => [n, `Voz ${base + Number(n.slice(4))}`])));
+  }
+  const out = current.map(m => ({...m})), have = new Map(out.map(m => [key(m), m]));
+  for (const n of added) {
+    const m = have.get(key(n));
+    if (!m) { out.push(n); have.set(key(n), n); continue; }
+    if (typeof n.sentiment === "number" && (!sameEpisode || typeof m.sentiment !== "number")) { // re-adding an episode doesn't count twice
+      const had = typeof m.sentiment === "number";
+      m.opinions = mergeOpinions([...(m.opinions || []), ...(n.opinions || [])]);
+      m.sentiment = m.opinions.length ? average(m.opinions.map(o => o.sentiment)) : had ? (m.sentiment + n.sentiment) / 2 : n.sentiment;
+    } else if (m.sentiment === undefined && n.sentiment !== undefined) m.sentiment = n.sentiment;
+    m.mentions = union(m.mentions, n.mentions, q => q.quote);
+    m.themes = union(m.themes, n.themes, t => t.name.toLowerCase());
+    m.relations = union(m.relations, n.relations, l => `${l.to}|${l.kind}`);
+  }
+  return out;
+}
+
+// ---------- concept map
+// Movies are linked through "hubs" (a shared theme or shared people) and directly to each other.
+const LINK_LABEL = {podcast: "Conectadas en el podcast", influence: "Influencia, remake u homenaje", saga: "Misma saga o universo"};
+function buildGraph(movies) {
+  const films = new Map(movies.filter(m => m.matched !== false && m.tmdb_id).map(m => [m.tmdb_id, m]));
+  const hubs = new Map(), edges = [];
+  const themes = new Map(), people = new Map();
+  for (const [id, m] of films) {
+    for (const t of m.themes || []) {
+      const k = t.name.toLowerCase();
+      if (!themes.has(k)) themes.set(k, {name: t.name, why: new Set(), films: new Map()});
+      themes.get(k).films.set(id, ""); if (t.why) themes.get(k).why.add(t.why);
+    }
+    for (const [role, names] of [["dirección", m.directors], ["guion", m.writers], ["reparto", m.cast]])
+      for (const n of names || []) {
+        if (!people.has(n)) people.set(n, new Map());
+        const roles = people.get(n); roles.set(id, roles.has(id) ? `${roles.get(id)} y ${role}` : role);
+      }
+  }
+  for (const [k, t] of themes) if (t.films.size > 1) hubs.set("t:" + k, {type: "theme", name: t.name, why: [...t.why], films: t.films});
+  // People who share exactly the same movies (a saga's cast) become one hub.
+  const groups = new Map();
+  for (const [n, roles] of people) if (roles.size > 1) {
+    const k = [...roles.keys()].sort().join();
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push([n, roles]);
+  }
+  for (const [k, g] of groups) {
+    const rolesOf = new Map([...g[0][1].keys()].map(id => [id, g.length > 1 ? g.map(([n, r]) => `${n} (${r.get(id)})`).join(", ") : g[0][1].get(id)]));
+    hubs.set("p:" + k, {type: "person", name: g[0][0] + (g.length > 1 ? ` y ${g.length - 1} más` : ""), why: [], films: rolesOf});
+  }
+  for (const [hid, h] of hubs) for (const id of h.films.keys()) edges.push({a: "m:" + id, b: hid, type: h.type, why: h.films.get(id)});
+  for (const [id, m] of films) for (const l of m.relations || [])
+    if (films.has(l.to) && l.to !== id) edges.push({a: "m:" + id, b: "m:" + l.to, type: "film", kind: l.kind, why: l.why});
+  const linked = new Set(edges.flatMap(e => [e.a, e.b])), nodes = new Map();
+  for (const [id, m] of films) if (linked.has("m:" + id)) nodes.set("m:" + id, {type: "film", name: m.title, movie: m});
+  for (const [hid, h] of hubs) nodes.set(hid, h);
+  return {nodes, edges, loose: [...films].filter(([id]) => !linked.has("m:" + id)).map(([, m]) => m)};
+}
+
+// Small deterministic force layout. `wide` > 1 stretches the map horizontally.
+function layout(nodes, edges, wide) {
+  const N = [...nodes.values()], n = N.length, spread = 55 * Math.sqrt(n);
+  N.forEach((p, i) => { const a = i * 2.39996, d = spread * Math.sqrt((i + .5) / n); p.x = Math.cos(a) * d * wide; p.y = Math.sin(a) * d; p.r = p.type === "film" ? 62 : 54; });
+  const L = edges.map(e => [nodes.get(e.a), nodes.get(e.b)]);
+  const steps = n > 150 ? 120 : 420;
+  for (let s = 0; s < steps; s++) {
+    const cool = 1 - s / steps;
+    for (const p of N) { p.vx = -p.x * .012 / wide; p.vy = -p.y * .012 * wide; }
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = N[i], b = N[j], dx = a.x - b.x || .1, dy = a.y - b.y || .1, d = Math.hypot(dx, dy), min = a.r + b.r;
+      const f = (2600 / (d * d) + (d < min ? (min - d) * .35 : 0)) / d;
+      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const [a, b] of L) {
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = (d - 125) * .06 / d;
+      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    }
+    for (const p of N) { const v = Math.hypot(p.vx, p.vy), k = Math.min(1, 40 * cool / (v || 1)); p.x += p.vx * k; p.y += p.vy * k; }
+  }
+}
+
+function wrapLabel(text, width = 17, max = 2) {
+  const lines = [""];
+  for (const w of String(text).split(/\s+/)) {
+    const cur = lines[lines.length - 1];
+    if (cur && (cur + " " + w).length > width) lines.push(w); else lines[lines.length - 1] = cur ? cur + " " + w : w;
+  }
+  if (lines.length > max) { lines.length = max; lines[max - 1] += "…"; }
+  return lines.map(l => l.length > width + 5 ? l.slice(0, width + 4) + "…" : l);
+}
+// Ring colour of a movie: grey in the middle, towards blue or red with the opinion.
+const ringColor = v => `color-mix(in oklab, var(${v < 0 ? "--neg" : "--pos"}) ${Math.round(Math.min(1, Math.abs(v)) * 100)}%, var(--mid))`;
+
+function showMap(el, movies, openCard) {
+  const g = buildGraph(movies), {nodes, edges} = g;
+  const looseHtml = g.loose.length ? `<p class="small mute">Sin conexiones: ${g.loose.map(m => esc(m.title)).join(" · ")}</p>` : "";
+  if (!nodes.size) {
+    el.innerHTML = `<div class="card"><p>No encontré relaciones entre estas películas: no comparten temas, personas ni saga.</p></div>`;
+    return;
+  }
+  const narrow = el.clientWidth < 760, room = el.clientWidth - (narrow ? 0 : 290);
+  layout(nodes, edges, narrow ? .75 : 1.3);
+  const P = [...nodes.values()], pad = 70;
+  const x0 = Math.min(...P.map(p => p.x)) - pad, y0 = Math.min(...P.map(p => p.y)) - pad;
+  const w = Math.max(...P.map(p => p.x)) + pad - x0, h = Math.max(...P.map(p => p.y)) + pad + 14 - y0;
+  // Fit the width, but never so small that labels can't be read: then the map scrolls.
+  const scale = Math.min(1.25, Math.max(room / w, .85));
+  const stars = Array.from({length: Math.min(160, Math.round(w * h / 7000))}, (_, i) =>
+    `<circle cx="${(x0 + (i * 7919 % 1000) / 1000 * w).toFixed()}" cy="${(y0 + (i * 6421 % 997) / 997 * h).toFixed()}" r="${i % 5 ? .7 : 1.2}" fill="#fff" opacity="${.12 + i % 4 * .08}"/>`).join("");
+  const edgeSvg = edges.map((e, i) => {
+    const a = nodes.get(e.a), b = nodes.get(e.b), bend = e.type === "film" ? .14 : .05;
+    const cx = (a.x + b.x) / 2 - (b.y - a.y) * bend, cy = (a.y + b.y) / 2 + (b.x - a.x) * bend;
+    return `<path class="edge ${e.type}" data-e="${i}" pathLength="1" style="animation-delay:${Math.min(i * 40, 900)}ms${e.type === "film" ? "" : `;stroke:var(--${e.type})`}" d="M${a.x.toFixed(1)} ${a.y.toFixed(1)}Q${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}"/>`;
+  }).join("");
+  const nodeSvg = [...nodes].map(([id, p], i) => {
+    const film = p.type === "film", lines = wrapLabel(p.name), dy = film ? 47 : 26;
+    let shape;
+    if (film) {
+      const poster = safeUrl(p.movie.poster_url), v = p.movie.sentiment;
+      shape = `<circle r="30" fill="#1b2738"/>` +
+        (poster ? `<clipPath id="clip${i}"><circle r="28"/></clipPath><image href="${esc(poster)}" x="-28" y="-34" width="56" height="84" preserveAspectRatio="xMidYMin slice" clip-path="url(#clip${i})"/>` : `<text y="6" style="font-size:20px">🎞️</text>`) +
+        `<circle r="30" fill="none" stroke-width="4" ${typeof v === "number" ? `style="stroke:${ringColor(v)}"` : `style="stroke:var(--mid)" stroke-dasharray="3 5"`}/>`;
+    } else shape = p.type === "theme" ? `<circle r="9" fill="var(--theme)"/>` : `<rect x="-8" y="-8" width="16" height="16" rx="2" transform="rotate(45)" fill="var(--person)"/>`;
+    const what = film ? "Película" : p.type === "theme" ? "Tema" : "Personas en común";
+    return `<g class="node ${film ? "" : "hub"}" data-n="${esc(id)}" tabindex="0" role="button" aria-label="${what}: ${esc(p.name)}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})">
+      <circle r="${film ? 36 : 22}" fill="transparent" class="focus"/>${shape}
+      <text>${lines.map((l, k) => `<tspan x="0" y="${dy + k * 13}">${esc(l)}</tspan>`).join("")}</text></g>`;
+  }).join("");
+  const old = movies.every(m => m.themes === undefined);
+  el.innerHTML = `<div class="sky">
+      <div class="sky-map"><svg viewBox="${x0} ${y0} ${w} ${h}" width="${w * scale}" height="${h * scale}" role="group" aria-label="Mapa de relaciones entre películas">${stars}<g>${edgeSvg}</g>${nodeSvg}</svg></div>
+      <aside class="sky-side" aria-live="polite"></aside>
+      <div class="sky-legend">
+        <span><svg width="14" height="14"><circle cx="7" cy="7" r="6" fill="var(--theme)"/></svg>Tema en común</span>
+        <span><svg width="16" height="16"><rect x="3" y="3" width="10" height="10" rx="1" transform="rotate(45 8 8)" fill="var(--person)"/></svg>Personas en común</span>
+        <span><svg width="22" height="8"><path d="M0 4H22" stroke="var(--ink)" stroke-width="2"/></svg>Relación directa</span>
+        <span>Borde del póster: opinión <span class="senti-bar" style="width:70px;margin:0"></span> negativa → positiva</span>
+        <span><svg width="16" height="16"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--mid)" stroke-width="3" stroke-dasharray="3 3"/></svg>Sin opinión</span>
+      </div>
+    </div>
+    ${old ? `<p class="small mute">Esta lista se guardó antes de que existiera el análisis de temas: el mapa solo muestra personas en común. Vuelve a procesar el episodio para verlos.</p>` : ""}${looseHtml}`;
+  const svg = $(".sky-map svg", el), side = $(".sky-side", el);
+  const nodeEls = new Map([...el.querySelectorAll("[data-n]")].map(x => [x.dataset.n, x])), edgeEls = [...el.querySelectorAll("[data-e]")];
+  const touching = id => edges.map((e, i) => [e, i]).filter(([e]) => e.a === id || e.b === id);
+  let pinned = null;
+  const highlight = id => {
+    svg.classList.toggle("focusing", !!id);
+    nodeEls.forEach(x => x.classList.remove("near")); edgeEls.forEach(x => x.classList.remove("near"));
+    if (!id) return;
+    nodeEls.get(id).classList.add("near");
+    for (const [e, i] of touching(id)) { edgeEls[i].classList.add("near"); nodeEls.get(e.a).classList.add("near"); nodeEls.get(e.b).classList.add("near"); }
+  };
+  const go = id => `<button data-go="${esc(id)}">${esc(nodes.get(id).name)}</button>`;
+  const panel = id => {
+    if (!id) {
+      const count = t => P.filter(p => p.type === t).length, direct = edges.filter(e => e.type === "film").length;
+      const top = [...nodes.keys()].filter(k => nodes.get(k).type === "film").sort((a, b) => touching(b).length - touching(a).length)[0];
+      const parts = [[count("theme"), "tema", "temas"], [count("person"), "grupo de personas en común", "grupos de personas en común"], [direct, "relación directa", "relaciones directas"]]
+        .filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`);
+      side.innerHTML = `<h3>${count("film")} películas conectadas</h3><p>${parts.join(", ")}.</p>
+        <p>La más conectada es ${go(top).replace("<button", `<button class="link"`)}.</p><p style="color:var(--ink2)">Toca una película, un tema o una persona para ver qué la une con el resto.</p>`;
+    } else {
+      const p = nodes.get(id), items = touching(id).map(([e]) => {
+        const other = e.a === id ? e.b : e.a, o = nodes.get(other);
+        const kind = e.type === "film" ? LINK_LABEL[e.kind] || "Relación" : p.type !== "film" ? "" : e.type === "theme" ? "Tema" : "Personas en común";
+        const why = e.type === "theme" ? (p.type === "film" ? o.why.join(" ") : "") : e.why;
+        return `<li>${kind ? `<span class="kind">${kind}</span>` : ""}${go(other)}${why ? `<div class="small" style="color:var(--ink2)">${esc(why)}</div>` : ""}</li>`;
+      }).join("");
+      side.innerHTML = p.type === "film"
+        ? `<h3>${esc(p.name)}</h3><span class="kind">${esc([p.movie.year, (p.movie.directors || []).join(", ")].filter(Boolean).join(" · "))}</span>${sentimentHtml(p.movie)}<ul>${items}</ul><button data-card="${esc(p.movie.tmdb_id)}">Ver ficha</button>`
+        : `<span class="kind">${p.type === "theme" ? "Tema en común" : "Personas en común"}</span><h3>${esc(p.name)}</h3>${p.why.map(x => `<p>${esc(x)}</p>`).join("")}<ul>${items}</ul>`;
+    }
+    side.querySelectorAll("[data-go]").forEach(b => b.onclick = () => pin(b.dataset.go));
+    side.querySelectorAll("[data-card]").forEach(b => b.onclick = () => openCard(b.dataset.card));
+  };
+  const pin = id => {
+    pinned = id;
+    nodeEls.forEach((x, k) => x.classList.toggle("on", k === id));
+    highlight(id); panel(id);
+  };
+  svg.onclick = ev => { const n = ev.target.closest("[data-n]"); pin(n && n.dataset.n !== pinned ? n.dataset.n : null); };
+  svg.onkeydown = ev => {
+    if (ev.key === "Escape") return pin(null);
+    const n = ev.target.closest("[data-n]");
+    if (n && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); pin(n.dataset.n); }
+  };
+  nodeEls.forEach((x, id) => {
+    x.onpointerenter = ev => { if (ev.pointerType === "mouse") highlight(id); };
+    x.onpointerleave = () => highlight(pinned);
+  });
+  panel(null);
+  const box = $(".sky-map", el); // start centred when the map is bigger than its frame
+  box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2; box.scrollTop = (box.scrollHeight - box.clientHeight) / 2;
+}
+
+// Cards / map switch, used for fresh results and for saved lists. `onChange(movies)` stores an edit.
+let moviesTab = "cards";
+function mountMovies(el, movies, onChange, removable = false) {
+  const draw = () => {
+    const speakers = speakersOf(movies), unnamed = speakers.some(n => /^Voz \d+$/.test(n));
+    el.innerHTML = (speakers.length ? `<details class="voices" ${unnamed ? "open" : ""}><summary>Quiénes hablan: ${speakers.map(esc).join(", ")}</summary>
+        <form class="row">${speakers.map(n => `<input type="text" maxlength="40" value="${esc(n)}" data-old="${esc(n)}" aria-label="Nombre de ${esc(n)}">`).join("")}<button class="alt">Corregir nombres</button></form>
+        <p class="small">Los nombres se deducen de la conversación. Si alguno está mal o falta, escríbelo aquí y se cambia en todas las fichas.</p></details>` : "") +
+      `<div class="tabs"><button data-tab="cards">Fichas</button><button data-tab="map">Mapa de relaciones</button></div><div class="pane"></div>`;
+    const pane = $(".pane", el), form = $(".voices form", el);
+    if (form) form.onsubmit = ev => {
+      ev.preventDefault();
+      const names = Object.fromEntries([...form.querySelectorAll("input")].map(i => [i.dataset.old, i.value.trim()]).filter(([a, b]) => b && a !== b));
+      if (Object.keys(names).length) onChange(renameSpeakers(movies, names));
+    };
+    el.querySelectorAll("[data-tab]").forEach(b => { b.setAttribute("aria-pressed", b.dataset.tab === moviesTab); b.onclick = () => { moviesTab = b.dataset.tab; draw(); }; });
+    if (moviesTab === "map") return showMap(pane, movies, id => {
+      moviesTab = "cards"; draw();
+      const card = document.getElementById(`movie-${id}`);
+      if (card) { card.scrollIntoView({block: "center"}); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
+    });
+    pane.innerHTML = moviesHtml(movies, {removable});
+    pane.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => onChange(movies.filter((_, i) => i !== Number(b.dataset.remove))));
+  };
+  draw();
+}
 
 // ---------- movie rendering
 function movieCard(m, {removable = false, index = 0} = {}) {
@@ -114,23 +451,21 @@ function movieCard(m, {removable = false, index = 0} = {}) {
   const genres = (m.genres || []).map(g => `<span class="chip">${esc(g)}</span>`).join("");
   const rows = [["Dirección", m.directors], ["Guion", m.writers], ["Reparto", m.cast], ["Estreno", m.release_date ? [fmtDate(m.release_date)] : []]]
     .filter(([, v]) => v && v.length).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v.join(", "))}</dd>`).join("");
-  const mention = m.mentioned_as || m.context
-    ? `<div class="mention">En el podcast: <b>${esc(m.mentioned_as)}</b>${m.context ? ` — ${esc(m.context)}` : ""}</div>` : "";
   const links = [
     [safeUrl(m.imdb_url), "IMDb", "imdb"], [safeUrl(m.letterboxd_url), "Letterboxd", ""],
     [safeUrl(m.tmdb_url), "TMDB", ""], [safeUrl(m.trailer_url), "▶ Tráiler", ""],
   ].filter(([u]) => u).map(([u, t, c]) => `<a class="${c}" href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`).join("");
-  return `<article class="movie">
+  return `<article class="movie" ${m.tmdb_id ? `id="movie-${esc(m.tmdb_id)}"` : ""}>
     ${poster ? `<img src="${esc(poster)}" alt="Póster de ${title}" loading="lazy">` : `<div class="noposter">🎞️</div>`}
     <div>
       <h3>${title}</h3>${orig}
       <div class="meta">${meta}</div>
       ${rating}
       <div class="chips">${genres}</div>
+      ${mentionHtml(m)}
       ${m.tagline ? `<div class="tagline">${esc(m.tagline)}</div>` : ""}
       ${m.overview ? `<div class="overview">${esc(m.overview)}</div>` : ""}
       ${rows ? `<dl>${rows}</dl>` : ""}
-      ${mention}
       <div class="links">${links}</div>
     </div>
     ${removable ? `<button class="x" title="Quitar de la lista" data-remove="${index}">×</button>` : ""}
@@ -160,10 +495,18 @@ const slug = s => (s || "lista").normalize("NFD").replace(/[^\w-]+/g, "-").repla
 // ---------- list files (export / import)
 const listFile = l => JSON.stringify({name: l.name, source: l.source || "", movies: l.movies}, null, 2);
 const ARRAY_FIELDS = ["genres", "countries", "directors", "writers", "cast"];
+const OBJECT_FIELDS = {
+  mentions: q => q?.quote && {time: String(q.time ?? ""), speaker: String(q.speaker ?? ""), quote: String(q.quote)},
+  opinions: o => Number.isFinite(o?.sentiment) && {speaker: String(o.speaker ?? ""), sentiment: o.sentiment, says: String(o.says ?? "")},
+  themes: t => t?.name && {name: String(t.name), why: String(t.why ?? "")},
+  relations: l => Number.isFinite(l?.to) && {to: l.to, kind: String(l.kind), why: String(l.why ?? "")},
+};
 // Keeps only the shapes movieCard() can render, so an odd file can't produce a list that fails to open.
 function cleanMovie(m) {
   if (!m || typeof m !== "object" || Array.isArray(m) || !(m.title || m.mentioned_as)) throw new Error("contiene películas no válidas");
   return Object.fromEntries(Object.entries(m).flatMap(([k, v]) => {
+    if (OBJECT_FIELDS[k]) return Array.isArray(v) ? [[k, v.map(OBJECT_FIELDS[k]).filter(Boolean)]] : [];
+    if (k === "sentiment") return v === null || Number.isFinite(v) ? [[k, v]] : [];
     if (ARRAY_FIELDS.includes(k)) return Array.isArray(v) ? [[k, v.map(String)]] : [];
     if (v && typeof v === "object") return [];
     return [[k, k === "original_language" && v ? String(v) : v]];
@@ -190,19 +533,77 @@ async function showNew() {
   } catch {}
   const file = $("#file"), drop = $("#drop");
   drop.onclick = () => file.click();
-  file.onchange = () => $("#fname").textContent = file.files[0]?.name || "";
+  file.onchange = () => {
+    $("#fname").textContent = file.files[0]?.name || "";
+    if (file.files.length) { $("#link").value = ""; clearEpisodes(); }
+  };
+  clearEpisodes();
+  $("#link").oninput = clearEpisodes;
+  $("#link").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); findEpisodes(); } };
+  $("#find").onclick = findEpisodes;
   ["dragover", "dragleave", "drop"].forEach(e => drop.addEventListener(e, ev => {
     ev.preventDefault(); drop.classList.toggle("over", e === "dragover");
     if (e === "drop") { file.files = ev.dataTransfer.files; file.onchange(); }
   }));
   $("#f").onsubmit = submitJob;
+  try { $("#sp").value = localStorage.getItem("speakers") || ""; } catch {}
   if (lastResult) renderResult();
+}
+
+// ---------- episode from a link
+let search = 0; // only the latest search may touch the page
+const clearError = () => { if ($("#st").className === "err") $("#st").textContent = ""; };
+function clearEpisodes() {
+  search++; chosen = null; clearError();
+  $("#eps").innerHTML = ""; $("#linkst").textContent = ""; $("#find").disabled = false;
+}
+
+async function findEpisodes() {
+  const url = $("#link").value.trim(), box = $("#eps"), linkst = $("#linkst");
+  clearEpisodes();
+  const mine = search;
+  const say = (text, cls = "mute") => { linkst.className = `small ${cls}`; linkst.textContent = text; };
+  if (!url) return say("Pega un enlace primero", "err");
+  $("#file").value = ""; $("#fname").textContent = "";
+  $("#find").disabled = true; say("Buscando el episodio…");
+  let found;
+  try { found = await api("/api/episodes", {method: "POST", body: JSON.stringify({url})}); }
+  catch (e) { if (mine === search) { $("#find").disabled = false; say(e.message, "err"); } return; }
+  if (mine !== search) return;
+  $("#find").disabled = false;
+  const eps = found.episodes, single = found.exact && eps.length === 1;
+  say(single ? "Episodio encontrado. Comprueba que es este y pulsa Procesar."
+    : found.exact ? "Hay varios episodios con ese título. Elige el tuyo:" : "Elige el episodio:");
+  box.innerHTML = `${eps.length > 10 ? `<input type="text" id="epfilter" placeholder="Filtrar ${eps.length} episodios…" aria-label="Filtrar episodios" style="margin-top:10px">` : ""}<div class="episodes"></div>`;
+  const list = $(".episodes", box);
+  const plain = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const draw = (q = "") => {
+    list.innerHTML = eps.map((e, i) => [e, i]).filter(([e]) => plain(e.title).includes(plain(q))).map(([e, i]) => `<label>
+      <input type="radio" name="ep" value="${i}" ${chosen === e ? "checked" : ""}>
+      <span>${esc(e.title)}<br><span class="small mute">${[e.podcast, e.date && fmtDate(e.date + "T12:00:00"), e.minutes && `${e.minutes} min`].filter(Boolean).map(esc).join(" · ")}</span></span>
+    </label>`).join("") || `<p class="small mute" style="padding:0 12px">Ningún episodio coincide.</p>`;
+  };
+  if (single) chosen = eps[0];
+  list.onchange = ev => { chosen = eps[Number(ev.target.value)]; clearError(); };
+  if ($("#epfilter")) {
+    $("#epfilter").oninput = ev => draw(ev.target.value);
+    $("#epfilter").onkeydown = ev => { if (ev.key === "Enter") ev.preventDefault(); };
+  }
+  draw();
 }
 
 async function submitJob(ev) {
   ev.preventDefault();
-  const st = $("#st"), go = $("#go");
-  if (!$("#file").files.length) { st.className = "err"; st.textContent = "Elige un archivo primero"; return; }
+  const st = $("#st"), go = $("#go"), ep = chosen;
+  if (!ep && !$("#file").files.length) {
+    st.className = "err";
+    st.textContent = $("#eps").children.length ? "Elige un episodio de la lista"
+      : $("#link").value.trim() ? "Pulsa Buscar para encontrar el episodio" : "Pega un enlace o elige un archivo primero";
+    return;
+  }
+  const form = new FormData($("#f"));
+  if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_name", ep.title); }
+  try { localStorage.setItem("speakers", $("#sp").value.trim()); } catch {}
   $("#res").innerHTML = ""; lastResult = null; go.disabled = true; st.className = "mute";
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
@@ -210,9 +611,9 @@ async function submitJob(ev) {
   for (const k of ["anthropic_api_key", "tmdb_api_key"]) keys.append(k, $("#f").elements[k].value);
   try { await api("/api/check-keys", {method: "POST", body: keys}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
-  st.textContent = "Subiendo…";
+  st.textContent = ep ? "Empezando…" : "Subiendo…";
   let job;
-  try { job = await api("/api/jobs", {method: "POST", body: new FormData($("#f"))}); }
+  try { job = await api("/api/jobs", {method: "POST", body: form}); }
   catch (e) { st.className = "err"; st.textContent = e.message; go.disabled = false; return; }
   const poll = async () => {
     let s;
@@ -222,7 +623,7 @@ async function submitJob(ev) {
     if (s.state === "running") return setTimeout(poll, 1500);
     go.disabled = false;
     if (s.state === "error") { st.className = "err"; return; }
-    lastResult = {name: s.name, movies: s.movies, jobId: job.id};
+    lastResult = {name: s.name, movies: s.movies, jobId: job.id, warning: s.warning};
     renderResult();
   };
   poll();
@@ -245,7 +646,10 @@ async function renderResult() {
         ${r.jobId ? `<a class="btn alt" href="/files/${esc(r.jobId)}/transcript.txt">Transcripción</a>` : ""}
         <span id="savest" class="mute"></span>
       </p>
-    </div>${moviesHtml(r.movies)}`;
+      ${r.warning ? `<p class="small err">${esc(r.warning)}</p>` : ""}
+    </div><div id="movies"></div>`;
+  const show = () => mountMovies($("#movies"), r.movies, movies => { r.movies = movies; show(); });
+  show();
   $("#dest").onchange = () => $("#lname").hidden = !!$("#dest").value;
   $("#csv").onclick = () => download(`${slug(r.name)}.csv`, csvFor(r.movies));
   $("#save").onclick = async () => {
@@ -255,9 +659,7 @@ async function renderResult() {
       let id = dest;
       if (dest) {
         const cur = await api(`/api/lists/${dest}`);
-        const have = new Set(cur.movies.map(m => m.tmdb_id || m.title));
-        const merged = cur.movies.concat(r.movies.filter(m => !have.has(m.tmdb_id || m.title)));
-        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: merged})});
+        await api(`/api/lists/${dest}`, {method: "PUT", body: JSON.stringify({movies: mergeMovies(cur.movies, r.movies)})});
       } else {
         id = (await api("/api/lists", {method: "POST", body: JSON.stringify({name: $("#lname").value.trim() || r.name, source: r.name, movies: r.movies})})).id;
       }
@@ -312,7 +714,10 @@ async function showList(id) {
           <button class="danger" id="del">Borrar lista</button>
           <span id="st" class="small mute"></span>
         </div>
-      </div>${moviesHtml(list.movies, {removable: true})}`;
+      </div><div id="movies"></div>`;
+    mountMovies($("#movies"), list.movies, async movies => {
+      try { await save({movies}); list.movies = movies; render(); } catch (e) { $("#st").textContent = e.message; }
+    }, true);
     $("#csv").onclick = () => download(`${slug(list.name)}.csv`, csvFor(list.movies));
     $("#export").onclick = () => download(`${slug(list.name)}.json`, listFile(list), "application/json");
     $("#rename").onclick = async () => {
@@ -324,10 +729,6 @@ async function showList(id) {
       if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
       try { await api(`/api/lists/${encodeURIComponent(id)}`, {method: "DELETE"}); location.hash = "#/lists"; } catch (e) { $("#st").textContent = e.message; }
     };
-    view.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => {
-      const movies = list.movies.filter((_, i) => i !== Number(b.dataset.remove));
-      try { await save({movies}); list.movies = movies; render(); } catch (e) { $("#st").textContent = e.message; }
-    });
   };
   render();
 }
