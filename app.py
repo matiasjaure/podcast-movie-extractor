@@ -248,6 +248,12 @@ def healthz():
 
 
 
+@app.get("/api/me")
+def me():
+    """Accounts only exist on Cloudflare (worker/auth.ts)."""
+    return jsonify(login=False, user=None)
+
+
 @app.get("/api/config")
 def config():
     return jsonify(keys_on_server=bool(os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("TMDB_API_KEY")))

@@ -66,6 +66,24 @@ npx wrangler secret put TMDB_API_KEY
   Episodes imported from a link are downloaded by the container, so only `MAX_IMPORT_MB` (default 300) applies to them.
 - The Whisper model is baked into the image (`--build-arg WHISPER_MODEL=small` for a smaller, faster one).
 
+#### Accounts (optional)
+Sign-in with a **code sent by email** and/or **Google** (`worker/auth.ts`). It turns on by itself when one of them is
+configured; until then the site is open to everybody, as it is locally and on other hosts.
+
+- **Email**: Cloudflare dashboard → Compute → Email Service → Email Sending → *Onboard Domain*, preferably a subdomain
+  used for nothing else (onboarding adds a strict DMARC record if there is none). Then set `EMAIL_FROM` in
+  `wrangler.jsonc` to an address in it, e.g. `codigos@cine.example.com`. 3,000 emails a month are included in Workers Paid.
+- **Google**: console.cloud.google.com → Google Auth Platform → create a client of type *Web application* with the redirect URI
+  `https://podcast-movie-extractor.matiasjaure.workers.dev/auth/google/callback`, then
+  `npx wrangler secret put GOOGLE_CLIENT_ID` and `npx wrangler secret put GOOGLE_CLIENT_SECRET`.
+- **Admins**: `npx wrangler secret put ADMIN_EMAILS` (comma separated). They see who has signed in, under their account,
+  and can edit or delete any analysis.
+
+With accounts on, anybody can still see the board and open shared links. Analyzing, editing and lists take an account; lists
+are private to theirs, and analyses are signed with the account's name. Stored per person: email, name, sign-in method,
+number of sign-ins, first and last one. Codes last 10 minutes, work once and allow 5 attempts; there are limits on how many
+are sent per address, per IP and per day.
+
 ### Any Docker host (Render, Railway, Fly.io, VPS)
 Deploy the repo as a **Docker** service and set `ANTHROPIC_API_KEY` and `TMDB_API_KEY` as environment variables.
 The app listens on `$PORT`; health check: `/healthz`.
@@ -76,7 +94,7 @@ The app listens on `$PORT`; health check: `/healthz`.
 - Jobs run one at a time (queued) and live in memory, so keep a single instance.
 - Serverless platforms (Vercel, Netlify functions) won't work: uploads are capped at a few MB and functions time out.
 
-> ⚠️ The site has no login. If it is public and the keys are set on the server, anyone with the URL can spend your
+> ⚠️ Without accounts (see above), if the site is public and the keys are set on the server, anyone with the URL can spend your
 > Anthropic credits. Either keep the URL private, or leave the keys unset on the server so each visitor enters their own in the form.
 
 ## Saved lists
@@ -92,12 +110,12 @@ API (same on both): `GET/POST /api/lists`, `GET/PUT/DELETE /api/lists/<id>`. A l
 each movie keeps the full details, so saved lists don't need TMDB to be displayed again.
 
 ## Saved analyses
-Stored next to the lists (table `analyses`). There is no login: **anybody who can open the site sees the board, including
-transcripts**. Editing or deleting an analysis takes a key that only the browser that started it has (in its
-localStorage), so clearing the browser's data makes the analysis read-only for good.
+Stored next to the lists (table `analyses`). **Anybody who can open the site sees the board, including
+transcripts**. Editing or deleting an analysis takes the account that made it or, without accounts, a key that only the
+browser that started it has (in its localStorage), so clearing the browser's data makes the analysis read-only for good.
 
 API (same on both): `GET /api/analyses`, `GET/PUT/DELETE /api/analyses/<id>` (the last two need the `X-Edit-Key` header),
-`GET /api/analyses/<id>/transcript`. Unlike analyses, lists can be changed by anybody who can open the site.
+`GET /api/analyses/<id>/transcript`. Without accounts, lists can be changed by anybody who can open the site.
 
 ## Letterboxd
 Letterboxd's API is invite-only, so lists can't be created automatically. After processing, click
