@@ -48,6 +48,12 @@ dt{color:var(--mute)} dd{margin:0}
 .mention h4{margin:0 0 4px;font-size:13px;color:var(--mute);font-weight:600}
 .mention p{margin:0 0 8px}
 .mention blockquote{margin:8px 0 0;padding-left:10px;border-left:2px solid var(--mute);color:var(--mute);font-size:13px}
+.mention blockquote p{margin:4px 0 0}
+.mention .key{color:var(--fg)}
+.mention mark{background:color-mix(in srgb,var(--acc) 28%,transparent);color:inherit;font-weight:600;border-radius:3px;padding:0 2px}
+.mention details{margin-top:4px}
+.passage{max-height:32vh;overflow:auto;margin:0 0 14px}
+.passage blockquote{margin-top:0}
 .mention time{color:var(--fg);font-variant-numeric:tabular-nums;font-weight:600;margin-right:4px}
 .senti{margin:10px 0;max-width:420px}
 .senti-h{display:flex;justify-content:space-between;gap:8px;font-size:13px}
@@ -271,14 +277,24 @@ function sentimentHtml(m) {
     ${ops.map((o, i) => `<div class="who"><b>${esc(o.speaker)}</b>${gauge(scores[i], o.speaker)}<span class="mute">${signed(scores[i])}</span>${o.says ? `<div class="says">${esc(o.says)}</div>` : ""}</div>`).join("")}
   </div>`;
 }
+const turnHtml = (cls, speaker, text) => `<p class="${cls}">${speaker ? `<b>${esc(speaker)}:</b> ` : ""}${text}</p>`;
+const timeHtml = q => q.time ? `<time>${esc(q.time.replace(/^0:/, ""))}</time>` : "";
+const quoteText = q => q.said && q.quote.includes(q.said) ? q.quote.split(q.said).map(esc).join(`<mark>${esc(q.said)}</mark>`) : esc(q.quote);
+// The quote inside the conversation it comes from.
+const passageHtml = q => `${(q.before || []).map(t => turnHtml("near", t.speaker, esc(t.text))).join("")}
+  ${turnHtml("key", q.speaker, quoteText(q))}${(q.after || []).map(t => turnHtml("near", t.speaker, esc(t.text))).join("")}`;
+const hasPassage = q => !!(q.before?.length || q.after?.length);
+const quoteHtml = q => `<blockquote>${timeHtml(q)}${hasPassage(q) && q.said ? passageHtml(q)
+  : `${q.speaker ? `<b>${esc(q.speaker)}:</b> ` : ""}«…${quoteText(q)}…»${hasPassage(q) ? `<details><summary>Ver la conversación</summary>${passageHtml(q)}</details>` : ""}`}</blockquote>`;
 function mentionHtml(m) {
-  const quotes = (m.mentions || []).map(q => `<blockquote>${q.time ? `<time>${esc(q.time.replace(/^0:/, ""))}</time>` : ""}${q.speaker ? `<b>${esc(q.speaker)}:</b> ` : ""}«…${esc(q.quote)}…»</blockquote>`).join("");
+  const quotes = (m.mentions || []).map(quoteHtml).join("") ||
+    (m.mentioned_as && m.mentions ? `<p class="small mute">No se encontró en la transcripción el momento en que se la nombra.</p>` : "");
   if (!m.mentioned_as && !m.context && !quotes) return "";
   return `<section class="mention"><h4>En el podcast${m.mentioned_as ? `, como «${esc(m.mentioned_as)}»` : ""}</h4>
     ${m.context ? `<p>${esc(m.context)}</p>` : ""}${sentimentHtml(m)}${quotes}</section>`;
 }
 // ---------- who is who
-const speakersOf = movies => [...new Set(movies.flatMap(m => [...(m.opinions || []), ...(m.mentions || [])].map(x => x.speaker)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
+const speakersOf = movies => [...new Set(movies.flatMap(m => [...(m.opinions || []), ...(m.mentions || []).flatMap(q => [q, ...(q.before || []), ...(q.after || [])])].map(x => x.speaker)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", {numeric: true}));
 const average = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
 function mergeOpinions(opinions) { // one per person
   const by = new Map();
@@ -308,8 +324,9 @@ function renameSpeakers(movies, names) {
   }
   const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.sort(([a], [b]) => b.length - a.length).map(([, p]) => p).join("|")})(?![\\p{L}\\p{N}])`, "gu");
   const text = t => t && String(t).replace(re, n => to[n]), who = n => Object.hasOwn(names, n) ? names[n] : n;
+  const turns = ts => ts.map(t => ({...t, speaker: who(t.speaker)}));
   return movies.map(m => ({...m, context: text(m.context),
-    ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker)}))}),
+    ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker), ...(q.before && {before: turns(q.before)}), ...(q.after && {after: turns(q.after)})}))}),
     ...(m.opinions && {opinions: mergeOpinions(m.opinions.map(o => ({...o, speaker: who(o.speaker), says: text(o.says)})))}),
     ...(m.themes && {themes: m.themes.map(t => ({...t, why: text(t.why)}))}),
     ...(m.relations && {relations: m.relations.map(l => ({...l, why: text(l.why)}))})}));
@@ -649,10 +666,10 @@ function replaceMovie(movies, index, film) {
 
 // Asks which movie it really is. onPick(film) and onRemove() return false when the change couldn't be stored.
 async function pickMovie(m, onPick, onRemove) {
-  const box = document.createElement("dialog"), quote = (m.mentions || [])[0];
+  const box = document.createElement("dialog"), quote = (m.mentions || []).find(q => q.said) || (m.mentions || [])[0];
   box.className = "pick"; box.setAttribute("aria-label", "Corregir película");
   box.innerHTML = `<h2>¿Qué película es?</h2>
-    <p class="small mute">En el podcast: «${esc(m.mentioned_as || m.title)}»${m.context ? ` — ${esc(m.context)}` : ""}${quote ? `<br>${quote.time ? esc(quote.time.replace(/^0:/, "")) + " " : ""}«…${esc(quote.quote)}…»` : ""}</p>
+    <p class="small mute">En el podcast: «${esc(m.mentioned_as || m.title)}»${m.context ? ` — ${esc(m.context)}` : ""}</p>${quote ? `<div class="mention passage"><blockquote>${timeHtml(quote)}${passageHtml(quote)}</blockquote></div>` : ""}
     <form class="row"><input type="text" name="q" maxlength="200" autocomplete="off" aria-label="Título o enlace" value="${esc(m.mentioned_as || m.title)}"><button>Buscar</button></form>
     <p class="small mute">Puedes agregar el año (Dune 1984) o pegar un enlace de IMDb o TMDB.</p>
     <div class="key" hidden><label>Clave de TMDB</label><input type="password" name="key" autocomplete="off" aria-label="Clave de TMDB"></div>
@@ -775,7 +792,7 @@ function moviesHtml(movies, opts = {}) {
   const all = sorted(movies).map(m => [m, movies.indexOf(m)]);
   const ok = all.filter(([m]) => m.matched !== false), bad = all.filter(([m]) => m.matched === false);
   let h = ok.map(([m, i]) => movieCard(m, {...opts, index: i})).join("") || `<p class="mute">No se encontraron películas.</p>`;
-  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li>${esc(m.mentioned_as || m.title)} <span class="mute">— ${esc(m.context)}</span>${opts.fixable ? `<br>${fixButton(i, "Identificar")}` : ""}</li>`).join("")}</ul></div>`;
+  if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li><b>${esc(m.mentioned_as || m.title)}</b>${opts.fixable ? ` ${fixButton(i, "Identificar")}` : ""}${mentionHtml(m)}</li>`).join("")}</ul></div>`;
   return h;
 }
 
@@ -794,8 +811,9 @@ const slug = s => (s || "lista").normalize("NFD").replace(/[^\w-]+/g, "-").repla
 // ---------- list files (export / import)
 const listFile = l => JSON.stringify({name: l.name, source: l.source || "", movies: l.movies}, null, 2);
 const ARRAY_FIELDS = ["genres", "countries", "directors", "writers", "cast"];
+const cleanTurns = ts => Array.isArray(ts) ? ts.filter(t => t?.text).map(t => ({speaker: String(t.speaker ?? ""), text: String(t.text)})) : [];
 const OBJECT_FIELDS = {
-  mentions: q => q?.quote && {time: String(q.time ?? ""), speaker: String(q.speaker ?? ""), quote: String(q.quote)},
+  mentions: q => q?.quote && {time: String(q.time ?? ""), speaker: String(q.speaker ?? ""), quote: String(q.quote), ...(q.said && {said: String(q.said)}), ...(q.before && {before: cleanTurns(q.before)}), ...(q.after && {after: cleanTurns(q.after)})},
   opinions: o => Number.isFinite(o?.sentiment) && {speaker: String(o.speaker ?? ""), sentiment: o.sentiment, says: String(o.says ?? "")},
   themes: t => t?.name && {name: String(t.name), why: String(t.why ?? "")},
   relations: l => Number.isFinite(l?.to) && {to: l.to, kind: String(l.kind), why: String(l.why ?? "")},

@@ -113,6 +113,8 @@ The app listens on `$PORT`; health check: `/healthz`.
 > credits. Either keep the URL private, or leave that key unset on the server so each visitor enters their own in the form.
 
 ## Fixing and exploring the results
+- Every movie shows the moment its title is said, highlighted, with the conversation around it. It is searched in the
+  transcript itself, so it's there even when the quotes picked by the LLM don't include the title.
 - **No es esta película** / **Identificar** on a card searches TMDB by title, title + year, or an IMDb / TMDB link. What the
   podcast said about the movie is kept. If the right movie already had a card, both are joined.
 - **Orden**: as named in the podcast, title, year, opinion or TMDB rating. The Letterboxd CSV uses the same order.

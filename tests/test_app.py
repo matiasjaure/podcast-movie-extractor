@@ -93,6 +93,21 @@ class AppTest(unittest.TestCase):
         self.assertEqual(pm.QuoteFinder("uno dos tres cuatro cinco").find("uno dos tres cuatro cinco")["time"], "")
         self.assertEqual(pm.timestamp(3725.9), "1:02:05")
 
+    def test_mentions_always_show_where_the_title_is_said(self):
+        t = ("[0:00:01] Fio: ¿Y ustedes qué vieron en el verano?\n[0:00:05] Calo: Amarga Navidad, la de Almodóvar.\n"
+             "[0:00:09] Fio: Yo la he visto, es muy buena, me gusta mucho.\n[0:00:14] Calo: Después está Prime Time, que es rarísima.\n"
+             "[0:00:20] Fio: Tony Gilroy hizo una. " + "bla " * 80 + "Vimos Tony anoche, qué lindo que es verla.")
+        f = pm.QuoteFinder(t, {"Fio", "Calo"})
+        named, opinion = f.mentions(["Amarga Navidad"], ["Yo la he visto, es muy buena"])  # the model quoted only the opinion
+        self.assertEqual((named["time"], named["speaker"], named["said"]), ("0:00:05", "Calo", "Amarga Navidad,"))
+        self.assertEqual(named["before"], [{"speaker": "Fio", "text": "¿Y ustedes qué vieron en el verano?"}])
+        self.assertEqual(named["after"][0]["speaker"], "Fio")
+        self.assertEqual((opinion["said"], opinion["speaker"]), ("", "Fio"))
+        self.assertEqual(f.mentions(["primetime"], [])[0]["said"], "Prime Time,")
+        self.assertEqual(f.mentions(["Amarga Navidat"], [])[0]["said"], "Amarga Navidad,")  # nearly the same
+        self.assertIn("Vimos Tony", f.mentions(["Tony"], ["qué lindo que es verla"])[0]["quote"])  # not Tony Gilroy
+        self.assertEqual(f.mentions(["Otra Cosa"], ["frase inventada del todo por el modelo"]), [])
+
     def test_relate_movies(self):
         movies = [pm.Movie("A", tmdb_id=1), pm.Movie("B", tmdb_id=2), pm.Movie("?", matched=False)]
         self.claude({"themes": [{"name": "duelo", "movies": [1, 2, 9], "why": "w"},
@@ -264,7 +279,8 @@ class AppTest(unittest.TestCase):
         calls = self.claude({"movies": [coco]})
         (m,) = EXTRACT("[0:00:01] ayer hablamos de Coco y lloramos")
         self.assertEqual((m["title_original"], m["opinions"][0]["sentiment"]), ("Coco", 1))
-        self.assertEqual(m["mentions"], [{"time": "0:00:01", "speaker": "", "quote": "ayer hablamos de Coco y lloramos"}])
+        self.assertEqual(m["mentions"], [{"time": "0:00:01", "speaker": "", "quote": "ayer hablamos de Coco y lloramos",
+                                          "said": "Coco", "before": [], "after": []}])
         self.assertEqual(calls[0]["model"], "claude-haiku-5-5")
         self.assertGreaterEqual(calls[0]["max_tokens"], 16000)
         self.claude({"movies": []}, stop="max_tokens")

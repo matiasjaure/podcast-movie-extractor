@@ -22,11 +22,13 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from itertools import groupby
 from pathlib import Path
 
@@ -71,12 +73,13 @@ puede tener errores fonéticos: corrígelos si estás razonablemente seguro de l
 
 Para cada película:
 - title_original: título original (normalmente inglés) o null si no lo sabes.
-- title_mentioned: como se dijo en el podcast.
+- title_mentioned: como se dijo en el podcast, copiado LITERALMENTE de la transcripción aunque tenga errores;
+  si no se dice el título, las palabras con que se refieren a ella.
 - year: año de estreno o null.
-- context: de una a tres frases (<=400 caracteres) que expliquen a cuento de qué se nombra y quién dice qué
-  («Fio la recomienda porque…; Calo dice que…»).
-- quotes: de 1 a 3 pasajes donde se nombra o se opina de ella, de 10 a 60 palabras cada uno. Cópialos
-  LITERALMENTE de la transcripción, con sus errores y sin las marcas de tiempo [h:mm:ss].
+- context: de dos a cuatro frases (<=600 caracteres): de qué venían hablando, a cuento de qué se nombra, qué datos
+  dan de ella (director, actores, argumento, año) y quién dice qué («Fio la recomienda porque…; Calo dice que…»).
+- quotes: de 1 a 3 pasajes de 10 a 40 palabras. El primero es SIEMPRE donde se dice el título; los demás, donde se
+  opina de ella. Cópialos LITERALMENTE de la transcripción, con sus errores y sin las marcas de tiempo [h:mm:ss].
 - opinions: una entrada por cada persona que opina de la película; vacía si solo se nombra. No deduzcas
   la opinión de la fama de la película ni de que su argumento sea triste u oscuro.
   - speaker: quién opina, copiado tal cual de la etiqueta de sus líneas, o null si las líneas no tienen etiqueta.
@@ -273,7 +276,7 @@ class Llm:
         # Thinking is on by default and shares max_tokens with the answer, so leave plenty of room.
         msg = anthropic.Anthropic(api_key=self.key).messages.create(
             model=self.model,
-            max_tokens=16000,
+            max_tokens=21000,  # the SDK refuses more without streaming
             output_config={"format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": prompt}],
         )
@@ -498,11 +501,17 @@ def speakers_in(transcript: str) -> set[str]:
     return {who for who, n in count.items() if n >= 3}
 
 
+def plain(text: str) -> str:
+    """Only its letters and digits, without case or accents."""
+    return re.sub(r"[\W_]", "", unicodedata.normalize("NFD", text.casefold()))
+
+
 class QuoteFinder:
     """Finds the model's quotes in the transcript, so what we show is what was really said
     (and when), never a paraphrase."""
 
     ANCHOR = 5  # consecutive words that must match
+    BEFORE, AFTER = 45, 60  # words of conversation kept around a quote
 
     def __init__(self, transcript: str, speakers: set[str] = frozenset()):
         self.words: list[str] = []
@@ -515,6 +524,7 @@ class QuoteFinder:
                 self.words.append(w)
                 self.source.append((time, who))
         self.keys = [self.key(w) for w in self.words]
+        self.plain = [plain(w) for w in self.words]
         self.index: dict[tuple, int] = {}
         for i in range(len(self.keys) - self.ANCHOR + 1):
             self.index.setdefault(tuple(self.keys[i:i + self.ANCHOR]), i)
@@ -523,18 +533,94 @@ class QuoteFinder:
     def key(word: str) -> str:
         return re.sub(r"\W", "", word.casefold())
 
-    def find(self, quote: str) -> dict | None:
+    def _range(self, quote: str, anchor: int = ANCHOR) -> tuple[int, int] | None:
+        """Where the quote is, as word positions. It has one author: the longest stretch by the same person."""
         q = [self.key(w) for w in quote.split()]
-        for i in range(len(q) - self.ANCHOR + 1):
-            pos = self.index.get(tuple(q[i:i + self.ANCHOR]))
+        for i in range(len(q) - anchor + 1):
+            words = tuple(q[i:i + anchor])
+            if anchor == self.ANCHOR:
+                pos = self.index.get(words)
+            else:  # so few words only prove something if they were said once
+                hits = [k for k in range(len(self.keys) - anchor + 1) if tuple(self.keys[k:k + anchor]) == words]
+                pos = hits[0] if len(hits) == 1 else None
             if pos is not None:
                 start, end = max(pos - i, 0), min(pos - i + len(q), len(self.words))
-                # A quote has one author: keep the longest stretch by the same person.
                 runs = [list(g) for _, g in groupby(range(start, end), key=lambda k: self.source[k][1])]
                 best = max(runs, key=len)
-                time, who = self.source[best[0]]
-                return {"time": time, "speaker": who, "quote": " ".join(self.words[k] for k in best)}
+                return best[0], best[-1] + 1
         return None
+
+    def _text(self, start: int, end: int) -> str:
+        return " ".join(self.words[start:end])
+
+    def find(self, quote: str) -> dict | None:
+        if not (at := self._range(quote)):
+            return None
+        time, who = self.source[at[0]]
+        return {"time": time, "speaker": who, "quote": self._text(*at)}
+
+    def said(self, title: str) -> list[tuple[int, int]]:
+        """Where a title is pronounced: the same letters however they were split ("Prime Time", "Primetime"),
+        or nearly the same if it never appears like that."""
+        target = plain(title)
+        if len(target) < 2:
+            return []
+        exact, close = [], []
+        match = SequenceMatcher(b=target, autojunk=False)
+        for i in range(len(self.plain)):
+            if not self.plain[i]:
+                continue
+            letters = ""
+            for j in range(i, len(self.plain)):
+                letters += self.plain[j]
+                if letters == target:
+                    exact.append((i, j + 1))
+                    break
+                if len(letters) > len(target) + 2:
+                    break
+                if not exact and len(target) >= 6 and len(letters) >= len(target) - 2:
+                    match.set_seq1(letters)
+                    if match.real_quick_ratio() >= .8 and match.quick_ratio() >= .8 and (r := match.ratio()) >= .8:
+                        close.append((r, i, j + 1))
+        if exact or not close:
+            return [h for h in exact if self.words[h[0]].lstrip("¡¿«\"'(")[:1].isupper()] or exact
+        best = max(r for r, *_ in close)
+        return [(i, j) for r, i, j in close if r == best]
+
+    def _around(self, start: int, end: int) -> list[dict]:
+        """What was said between two positions, one entry per turn."""
+        turns = [list(g) for _, g in groupby(range(start, end), key=lambda k: self.source[k][1])]
+        return [{"speaker": self.source[t[0]][1], "text": self._text(t[0], t[-1] + 1)} for t in turns]
+
+    def mentions(self, titles: list[str], quotes: list[str]) -> list[dict]:
+        """The passages about a movie, in order, with the conversation around them. One of them is always where the
+        title is said, whatever the model quoted: without it nobody can tell if the movie is right."""
+        ranges = [r for r in map(self._range, quotes) if r]
+        hits = next((h for h in map(self.said, titles) if h), [])
+        if not hits and not ranges:
+            ranges = [r for r in (self._range(q, 3) for q in quotes) if r]
+        if hits and not any(a <= i < b for i, _ in hits for a, b in ranges):
+            i, j = min(hits, key=lambda h: min((abs(h[0] - a) for a, _ in ranges), default=0))
+            a, b = i, i + 1
+            while a > max(0, i - 12) and self.source[a - 1][1] == self.source[i][1]:
+                a -= 1
+            while b < min(len(self.words), j + 25) and self.source[b][1] == self.source[i][1]:
+                b += 1
+            ranges.append((a, b))
+        joined: list[tuple[int, int]] = []
+        for a, b in sorted(ranges):
+            if joined and a < joined[-1][1] and self.source[a][1] == self.source[joined[-1][0]][1]:
+                joined[-1] = (joined[-1][0], max(b, joined[-1][1]))
+            else:
+                joined.append((a, b))
+        out = []
+        for a, b in joined:
+            time, who = self.source[a]
+            title = next((self._text(i, min(j, b)) for i, j in hits if a <= i < b), "")
+            out.append({"time": time, "speaker": who, "quote": self._text(a, b), "said": title,
+                        "before": self._around(max(0, a - self.BEFORE), a),
+                        "after": self._around(b, min(len(self.words), b + self.AFTER))})
+        return out
 
 
 MAX_MENTIONS = 6
@@ -576,8 +662,8 @@ def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None
             name = item.get("title_original") or item.get("title_mentioned")
             if not name:
                 continue
-            quotes = [q for q in map(finder.find, item.pop("quotes", [])) if q]
-            item["mentions"] = list({q["quote"]: q for q in quotes}.values())
+            item["mentions"] = finder.mentions([item.get("title_mentioned") or "", item.get("title_original") or ""],
+                                               item.pop("quotes", []))
             item["opinions"] = merge_opinions([
                 {"speaker": o["speaker"] if o["speaker"] in speakers else "",
                  "sentiment": max(-1, min(1, o["sentiment"])), "says": o["says"]} for o in item["opinions"]])
@@ -745,7 +831,8 @@ class Movie:
     poster_url: str = ""
     backdrop_url: str = ""
     trailer_url: str = ""
-    mentions: list[dict] = field(default_factory=list)  # {time: "h:mm:ss" or "", speaker or "", quote}
+    # {time: "h:mm:ss" or "", speaker or "", quote, said: the title as heard in the quote or "", before and after: [{speaker, text}]}
+    mentions: list[dict] = field(default_factory=list)
     opinions: list[dict] = field(default_factory=list)  # {speaker or "", sentiment: -1..1, says}
     sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
