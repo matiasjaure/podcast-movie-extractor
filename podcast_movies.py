@@ -90,7 +90,12 @@ eso ya se calcula aparte. Si no hay relaciones, devuelve listas vacías."""
 NAMES_PROMPT = """Abajo tienes la transcripción de un podcast. Cada línea lleva la etiqueta de la voz que habla
 («Voz 1», «Voz 2»…), separada automáticamente por el sonido. Averigua cómo se llama cada voz.
 
-Pistas: quien dice «soy X» es X; si una voz llama a otra por su nombre («¿y vos, X?», «gracias, X»), X es la
+Lo más fiable es el principio del programa: casi siempre se presentan ahí, cada uno por su cuenta («yo soy X») o
+uno presenta a los demás («hoy me acompaña X»). Parte de esa presentación y usa el resto para confirmarla o para
+quien se suma después. La transcripción puede deformar un nombre: si aparece escrito de varias maneras, usa la
+más repetida.
+
+Otras pistas: quien dice «soy X» es X; si una voz llama a otra por su nombre («¿y vos, X?», «gracias, X»), X es la
 OTRA voz, normalmente la que responde. Una persona nombrada puede no estar presente. Da a cada voz el nombre o
 apodo con que la llaman en el programa, o null si no hay pistas claras: es mejor null que un nombre equivocado.
 Si dos voces son claramente la misma persona, repite el nombre."""

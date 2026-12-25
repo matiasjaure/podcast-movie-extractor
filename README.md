@@ -5,7 +5,7 @@ Website that takes a Spanish podcast (**.mp3**, .m4a, .wav…), transcribes it, 
 TMDB rating, trailer and **IMDb** / **Letterboxd** / TMDB links.
 
 Each movie also shows **what the podcast says about it**: context, verbatim quotes with their minute and speaker, and a
-−1…+1 gauge of each person's opinion. Voices are told apart by sound; Claude then works out their names from the conversation.
+−1…+1 gauge of each person's opinion. Voices are told apart by sound; Claude then works out their names, mainly from the introductions at the start.
 Writing the names in the form ("Fio, Calo") helps, and they can be corrected afterwards under "Quiénes hablan". The **relationship map** links the movies through shared themes, shared people and direct relations
 (compared in the episode, influence, saga). Themes and relations come from Claude; shared people come from the TMDB credits,
 so lists saved by older versions still get a (simpler) map.
