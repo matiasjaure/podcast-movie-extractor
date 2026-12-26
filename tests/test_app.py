@@ -130,6 +130,61 @@ class AppTest(unittest.TestCase):
         self.assertEqual([m.tags for m in movies], [["top de Fio"], ["top de Fio"], []])
         self.assertEqual([m.relations for m in movies], [[{"to": 2, "kind": "podcast", "why": "x"}], [], []])
 
+    MOVIES = [{"title": "Alien", "directors": ["Ridley Scott"], "tags": ["Top de Fio"], "context": "Fio la ama",
+               "opinions": [{"speaker": "Fio", "sentiment": 1, "says": "la ama"}],
+               "mentions": [{"time": "0:01:00", "speaker": "Fio", "quote": "mi número dos es Alien", "after": [{"speaker": "Calo", "text": "¡qué bien!"}]}]},
+              {"title": "", "mentioned_as": "el brutalista", "matched": False}, {"title": "Dune"}]
+
+    def test_group_movies(self):
+        prompts = self.claude({"note": " Falta el tercero. ", "groups": [
+            {"name": " top  de fio ", "movies": [{"movie": 1, "position": 2}, {"movie": 3, "position": 0}, {"movie": 2, "position": 1},
+                                                 {"movie": 1, "position": 5}, {"movie": 9, "position": 1}]},
+            {"name": "TOP de Fio", "movies": [{"movie": 3, "position": -4}]},
+            {"name": "nadie", "movies": [{"movie": 0, "position": 1}]}, {"name": " ", "movies": [{"movie": 1, "position": 1}]}]})
+        got = pm.group_movies(self.MOVIES, "el ranking de Fiorella", llm=pm.Llm())
+        self.assertEqual(got, {"note": "Falta el tercero.", "groups": [{"name": "Top de Fio", "movies": [
+            {"index": 1, "position": 1}, {"index": 0, "position": 2}, {"index": 2, "position": 0}]}]})
+        for text in ("el ranking de Fiorella", "1. Alien", "De: Ridley Scott", "2. el brutalista", "mi número dos es Alien / Calo: ¡qué bien!", "Opinión de Fio"):
+            self.assertIn(text, prompts[0]["messages"][0]["content"])
+        self.assertNotIn("Países", prompts[0]["messages"][0]["content"])  # nothing known, nothing said
+
+    def test_group_route_changes_nothing_and_explains_errors(self):
+        def ask(**body):
+            return self.client.post("/api/group", json={"movies": self.MOVIES, "request": "por década", "llm": pm.EXTRACT_MODEL} | body)
+        answer = {"note": "n", "groups": []}
+        prompts = self.claude(answer, answer)
+        r = ask(transcript="[0:00:01] Fio: hola")
+        self.assertEqual((r.status_code, r.get_json()["groups"], r.get_json()["note"]), (200, [], "n"))
+        self.assertGreater(r.get_json()["cost"], 0)
+        self.assertIn("Fio: hola", prompts[0]["messages"][0]["content"])
+        self.assertNotIn("mi número dos", prompts[0]["messages"][0]["content"])  # it is in the transcript already
+        self.assertEqual(ask(movies=[{"mentions": [{"quote": "x"}], "opinions": [{}], "tags": None}]).status_code, 200)  # an odd imported list
+        for bad in ({"request": " "}, {"movies": []}, {"movies": ["x"]}, {"movies": None}, {"llm": "otro"}, {"llm_api_key": "eyJx"}):
+            r = ask(**bad)
+            self.assertEqual(r.status_code, 400, bad)
+            self.assertTrue(r.get_json()["error"])
+        self.assertEqual(self.client.post("/api/group", data="x").status_code, 400)
+        with mock.patch.object(pm, "group_movies", side_effect=RuntimeError("se cortó")):
+            self.assertEqual(ask().status_code, 502)
+
+    def test_groups_asked_for_with_the_analysis(self):
+        src = Path(tempfile.mkdtemp()) / "t.txt"
+        src.write_text("hola")
+
+        def run(**k):
+            warnings = []
+            return pm.run_pipeline(src, src.parent / "out", warn=warnings.append, grouping="el ranking de Fio", **k), warnings
+        found = {"groups": [{"name": "ranking de Fio", "movies": [{"index": 0, "position": 3}]}], "note": ""}
+        with mock.patch.object(pm, "group_movies", return_value=found) as asked:
+            (movie,), warnings = run()
+        self.assertEqual((movie.tags, movie.ranks, warnings), (["ranking de Fio"], {"ranking de Fio": 3}, []))
+        self.assertEqual(asked.call_args.args[1:3], ("el ranking de Fio", "hola"))
+        with mock.patch.object(pm, "group_movies", return_value={"groups": [], "note": "No hay ranking."}):
+            self.assertEqual(run()[1], ["No se armaron los grupos que pediste. No hay ranking."])
+        with mock.patch.object(pm, "group_movies", side_effect=RuntimeError):
+            (movie,), warnings = run()
+        self.assertEqual((movie.title, len(warnings)), ("El viaje de Chihiro", 1))
+
     def test_relations_failure_keeps_the_movies(self):
         def boom(*a):
             raise RuntimeError("x")

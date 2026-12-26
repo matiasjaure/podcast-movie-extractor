@@ -119,6 +119,9 @@ The app listens on `$PORT`; health check: `/healthz`.
   transcript itself, so it's there even when the quotes picked by the LLM don't include the title.
 - **No es esta película** / **Identificar** on a card searches TMDB by title, title + year, or an IMDb / TMDB link. What the
   podcast said about the movie is kept. If the right movie already had a card, both are joined.
+- **Agrupar con IA** makes groups from a request in plain words («agrupame el ranking de Fiorella», «por década»), in a list
+  or an analysis. It shows them first and keeps the ones you want as tags; a ranking also keeps each movie's place. The
+  same request can be written before analysing an episode.
 - **Tags** split a list into subgroups. The analysis suggests some from how each movie comes up («top de Fio», «no la vieron»);
   add or remove them on each card, or create, rename and delete them above the cards. Filter by one or more, also in the map,
   or tick **Agrupar por tag**. Lists from before this can start with their themes as tags.

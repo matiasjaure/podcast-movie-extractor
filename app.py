@@ -106,7 +106,7 @@ def imported_audio(audio_url: str, folder: Path, progress) -> Path:
 
 
 def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], cache: Path,
-           about: dict, audio_url: str | None = None):
+           about: dict, audio_url: str | None = None, grouping: str = ""):
     job = jobs[job_id]
     out = ROOT / job_id
     llm, tracker = keys["llm"], job["progress"]
@@ -125,7 +125,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
             started, reused = time.monotonic(), (cache / f"words-{model}.json").exists()
             movies = pm.run_pipeline(source, out, model, progress,
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
-                                     names=names, cache=cache, day=about["episode_date"], **keys)
+                                     names=names, cache=cache, day=about["episode_date"], grouping=grouping, **keys)
             seconds = round(time.monotonic() - started)
         movies = [m.to_dict() for m in movies]
         transcript = (out / "transcript.txt").read_text(encoding="utf-8")
@@ -133,7 +133,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
         config = {"source": "text" if is_text else "link" if audio_url else "file",
                   "whisper_model": "" if is_text else tracker.whisper, "llm": llm.model, "llm_name": llm.info["name"], "cost": llm.cost,
                   "speakers": pm.clean_names(names), "minutes": spoken_minutes(transcript),
-                  "seconds": seconds, "reused": reused, "version": pm.PROMPTS_VERSION}
+                  "seconds": seconds, "reused": reused, "grouping": grouping, "version": pm.PROMPTS_VERSION}
         save_analysis(job_id, about, config, movies, transcript, job.get("warning", ""))
         tracker.finish()
         job.update(state="done", status="Listo", cost=llm.cost, llm=llm.info["name"], movies=movies)
@@ -153,15 +153,19 @@ def check_keys(provider: str, llm_key: str | None, tmdb_key: str | None) -> str 
     return None
 
 
+def pick_llm(model: str | None, key: str | None) -> pm.Llm | None:
+    model = model or pm.EXTRACT_MODEL
+    return pm.Llm(model, key) if model in pm.LLMS or model == pm.EXTRACT_MODEL else None
+
+
 def form_keys() -> tuple[dict, str | None]:
     """The chosen LLM and the TMDB key, plus a validation error. Keys typed in the form are for
     this request only (never written to os.environ). They are checked against both APIs so a bad
     one fails in seconds instead of after a long transcription."""
     llm_key, tmdb_key = (request.form.get(k, "").strip() or None for k in ("llm_api_key", "tmdb_api_key"))
-    model = request.form.get("llm") or pm.EXTRACT_MODEL
-    if model not in pm.LLMS and model != pm.EXTRACT_MODEL:
+    llm = pick_llm(request.form.get("llm"), llm_key)
+    if not llm:
         return {}, "Ese modelo de IA no está disponible"
-    llm = pm.Llm(model, llm_key)
     keys = {"llm": llm, "tmdb_key": tmdb_key or os.environ.get("TMDB_API_KEY")}
     if not llm.key:
         return keys, f"Falta la clave de {pm.PROVIDERS[llm.provider]['name']}"
@@ -213,6 +217,31 @@ def tmdb_movie():
     return tmdb_route(lambda tmdb, body: pm.movie_from_tmdb(tmdb.details(int(body.get("tmdb_id") or 0))).to_dict())
 
 
+@app.post("/api/group")
+def group():
+    """Groups the movies of a list or an analysis as asked. It changes nothing: the page shows the answer first."""
+    body = request.get_json(silent=True)
+    movies = body.get("movies") if isinstance(body, dict) else None
+    if not isinstance(movies, list) or not 0 < len(movies) <= MAX_MOVIES or not all(isinstance(m, dict) for m in movies):
+        return jsonify(error="JSON inválido"), 400
+    asked = str(body.get("request") or "").strip()[:pm.MAX_REQUEST]
+    if not asked:
+        return jsonify(error="Escribe cómo quieres agruparlas"), 400
+    key = str(body.get("llm_api_key") or "").strip() or None
+    llm = pick_llm(str(body.get("llm") or ""), key)
+    if not llm:
+        return jsonify(error="Ese modelo de IA no está disponible"), 400
+    if not llm.key:
+        return jsonify(error=f"Falta la clave de {pm.PROVIDERS[llm.provider]['name']}"), 400
+    if err := check_keys(llm.provider, key, None):
+        return jsonify(error=err), 400
+    try:
+        return jsonify(pm.group_movies(movies, asked, str(body.get("transcript") or ""), llm) | {"cost": llm.cost})
+    except Exception as e:
+        print(f"group: {type(e).__name__}: {e}", file=sys.stderr)
+        return jsonify(error=friendly_error(e), cost=llm.cost), 502
+
+
 @app.post("/api/episodes")
 def find_episodes():
     body = request.get_json(silent=True)
@@ -243,7 +272,8 @@ def start_job(name: str, source: Path, keys: dict, cache: Path, audio_url: str |
     jobs[job_id] = {"state": "running", "status": "Empezando…", "name": about["episode"], "llm": keys["llm"].info["name"],
                     "progress": Progress(stages, model, minutes * 60 if 0 < minutes < 6000 else 0),
                     "spent": lambda: keys["llm"].cost}
-    threading.Thread(target=worker, args=(job_id, source, model, keys, names, cache, about, audio_url), daemon=True).start()
+    grouping = request.form.get("grouping", "").strip()[:pm.MAX_REQUEST]
+    threading.Thread(target=worker, args=(job_id, source, model, keys, names, cache, about, audio_url, grouping), daemon=True).start()
     return jsonify(id=job_id, edit_key=edit_key)
 
 

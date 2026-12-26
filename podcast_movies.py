@@ -121,6 +121,22 @@ Incluye solo relaciones de las que estés seguro. No menciones director, guionis
 eso ya se calcula aparte. Si no hay relaciones, devuelve listas vacías."""
 
 
+GROUP_PROMPT = """Abajo tienes una lista numerada de películas nombradas en un podcast, con lo que se dijo de ellas, y el pedido de
+quien usa la lista, que quiere ver las películas en grupos. Arma los grupos que pide.
+
+- Haz solo lo que pide. Si pide un grupo (un ranking, un top, «las que no le gustaron a Calo»), devuelve ese; si pide
+  separar por un criterio (década, tono, quién la recomienda…), un grupo por cada valor. Una película puede estar en varios.
+- name: de 1 a 4 palabras (<=40 caracteres), en minúsculas salvo los nombres propios: «ranking de Fio», «años 80». Si uno de
+  los tags que ya existen es ese mismo grupo, usa su nombre tal cual.
+- movies: cada película con su número («movie») y su puesto («position»): 1 es el primero, el mejor. Vale el número que
+  dicen, aunque cuenten del 10 al 1. Si el grupo no tiene orden o no se sabe el puesto de una película, 0.
+- Quien pide puede escribir los nombres a su manera: «Fiorella», «Fiorela» y «Fio» son la misma persona si solo hay una parecida.
+- Básate en lo que se dice y en los datos de cada película. No completes un ranking con películas que esa persona no puso
+  en él: es mejor que falte una a que sobre.
+- note: una o dos frases para quien lo pidió: qué falta o qué no quedó claro. Si está todo, qué criterio usaste.
+- Si no se puede hacer o el pedido no es sobre estas películas, devuelve «groups» vacía y explica por qué en «note»."""
+
+
 NAMES_PROMPT = """Abajo tienes la transcripción de un podcast. Cada línea lleva la etiqueta de la voz que habla
 («Voz 1», «Voz 2»…), separada automáticamente por el sonido. Averigua cómo se llama cada voz.
 
@@ -160,6 +176,9 @@ RELATE_SCHEMA = _schema(
     themes=_array(_schema(name=STR, movies=_array(INT), why=STR)),
     tags=_array(_schema(name=STR, movies=_array(INT))),
     links=_array(_schema(a=INT, b=INT, kind={"type": "string", "enum": list(LINK_KINDS)}, why=STR)))
+
+
+GROUP_SCHEMA = _schema(groups=_array(_schema(name=STR, movies=_array(_schema(movie=INT, position=INT)))), note=STR)
 
 
 # ----------------------------------------------------------------- language models
@@ -880,6 +899,58 @@ def relate_movies(movies: list["Movie"], transcript: str, llm: Llm | None = None
                 {"to": ok[link["b"] - 1].tmdb_id, "kind": link["kind"], "why": link["why"]})
 
 
+def add_groups(movies: list["Movie"], groups: list[dict]) -> None:
+    for g in groups:
+        for x in g["movies"]:
+            m = movies[x["index"]]
+            name = next((t for t in m.tags if t.casefold() == g["name"].casefold()), None)
+            if not name:
+                name = g["name"]
+                m.tags.append(name)
+            if x["position"]:
+                m.ranks[name] = x["position"]
+
+
+MAX_REQUEST = 500  # characters
+
+
+def group_movies(movies: list[dict], request: str, transcript: str = "", llm: Llm | None = None) -> dict:
+    """The groups somebody asks for in their own words: {"groups": [{name, movies: [{index, position or 0}]}], "note"}.
+    `movies`: as in a saved list. Without the transcript it goes by the quotes that each movie keeps."""
+    def joined(m, key):
+        return ", ".join(str(x) for x in m.get(key) or [])
+
+    def describe(m: dict) -> str:
+        facts = [f"{m.get('title') or m.get('mentioned_as')} ({m.get('original_title') or '?'}, {m.get('year') or '?'})",
+                 f"De: {joined(m, 'directors')}", f"Con: {joined(m, 'cast')}", f"Géneros: {joined(m, 'genres')}",
+                 f"Países: {joined(m, 'countries')}", f"Minutos: {m.get('runtime') or ''}", f"Nota en TMDB: {m.get('rating') or ''}",
+                 f"Tags: {joined(m, 'tags')}", f"En el podcast la llaman: {m.get('mentioned_as') or ''}", f"Resumen: {m.get('context') or ''}"]
+        facts += [f"Opinión de {o.get('speaker') or 'alguien'} ({o.get('sentiment')}, de -1 a 1): {o.get('says')}" for o in m.get("opinions") or []]
+        if not transcript:
+            facts.append("Conversación:" + "".join(
+                f"\n  [{q.get('time') or '-'}] " + " / ".join(f"{t.get('speaker') or '-'}: {t.get('text')}" for t in [
+                    *q.get("before", []), {"speaker": q.get("speaker"), "text": q.get("quote")}, *q.get("after", [])])
+                for q in m.get("mentions") or []))
+        return "\n".join(f for f in facts if not f.endswith(": "))
+
+    listing = "\n\n".join(f"{i}. {describe(m)}" for i, m in enumerate(movies, 1))
+    known = {t.casefold(): t for m in movies for t in m.get("tags") or []}
+    data = (llm or Llm()).ask_json(
+        f"{GROUP_PROMPT}\n\n<pedido>\n{request}\n</pedido>\n\n<tags_que_ya_existen>\n{', '.join(known.values())}\n</tags_que_ya_existen>\n\n"
+        f"<peliculas>\n{listing}\n</peliculas>" + (f"\n\n<transcripcion>\n{transcript}\n</transcripcion>" if transcript else ""),
+        GROUP_SCHEMA, "grupos")
+    groups: dict[str, dict] = {}
+    for g in data["groups"]:
+        name = " ".join(g["name"].split())[:40].strip()
+        inside = groups.setdefault(name.casefold(), {"name": known.get(name.casefold(), name), "movies": {}})["movies"]
+        for x in g["movies"]:
+            if 1 <= x["movie"] <= len(movies):
+                inside.setdefault(x["movie"] - 1, max(0, x["position"]))
+    return {"groups": [{"name": g["name"], "movies": [{"index": i, "position": p} for i, p in
+                                                      sorted(g["movies"].items(), key=lambda x: x[1] or math.inf)]}
+                       for g in groups.values() if g["name"] and g["movies"]], "note": data["note"].strip()}
+
+
 def check_tmdb_key(key: str) -> None:
     """Raises urllib.error.HTTPError(401) for an invalid TMDB key or token."""
     Tmdb(key).get("/authentication")
@@ -1018,6 +1089,7 @@ class Movie:
     sentiment: float | None = None  # average of the opinions; None = named without an opinion
     themes: list[dict] = field(default_factory=list)  # {name, why}
     tags: list[str] = field(default_factory=list)  # subgroups of the list; people edit them by hand
+    ranks: dict[str, int] = field(default_factory=dict)  # tag -> place in it, for the tags that are a ranking
     relations: list[dict] = field(default_factory=list)  # {to: tmdb_id, kind: LINK_KINDS, why}
     order: int = 0  # position in which it was first named, for mentions without a time
 
@@ -1265,11 +1337,11 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
 def run_pipeline(source: Path, out: Path, model: str = "large-v3-turbo", progress=no_progress,
                  names: list[str] = (), cache: Path | None = None,
                  llm: Llm | None = None, tmdb_key: str | None = None,
-                 warn=lambda msg: print(msg, file=sys.stderr), day: str = "") -> list[Movie]:
+                 warn=lambda msg: print(msg, file=sys.stderr), day: str = "", grouping: str = "") -> list[Movie]:
     """audio (.mp3/.m4a/...) or transcript (.txt) -> files in `out`. Returns the movies.
     `names`: everybody who speaks, if known. `cache`: where the slow audio steps are kept (default: `out`).
     `llm` and the TMDB key default to the environment. `day`: when the episode came out, yyyy-mm-dd: it tells new
-    movies from old ones with the same name."""
+    movies from old ones with the same name. `grouping`: how to group the movies, in the user's words."""
     llm = llm or Llm()
     out.mkdir(parents=True, exist_ok=True)
     names = clean_names(names)
@@ -1287,11 +1359,22 @@ def run_pipeline(source: Path, out: Path, model: str = "large-v3-turbo", progres
     items = extract_movies(transcript, progress, llm, day)
     movies = resolve(items, Tmdb(tmdb_key or os.environ["TMDB_API_KEY"]), progress, llm, day)
     progress("Buscando relaciones entre las películas…", "relate", movies=len(movies))
-    try:
-        relate_movies(movies, transcript, llm)
-    except Exception as e:  # the movies are the paid-for result: don't lose them over the map
-        print(f"relate_movies: {type(e).__name__}: {e}", file=sys.stderr)
-        warn("No se pudieron analizar los temas en común; el mapa solo muestra las personas que comparten.")
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(group_movies, [m.to_dict() for m in movies], grouping, transcript, llm) if grouping and movies else None
+        try:
+            relate_movies(movies, transcript, llm)
+        except Exception as e:  # the movies are the paid-for result: don't lose them over the map
+            print(f"relate_movies: {type(e).__name__}: {e}", file=sys.stderr)
+            warn("No se pudieron analizar los temas en común; el mapa solo muestra las personas que comparten.")
+        if asked:
+            try:
+                answer = asked.result()
+                add_groups(movies, answer["groups"])
+                if not answer["groups"]:
+                    warn(f"No se armaron los grupos que pediste. {answer['note']}".strip())
+            except Exception as e:
+                print(f"group_movies: {type(e).__name__}: {e}", file=sys.stderr)
+                warn("No se pudieron armar los grupos que pediste. Puedes volver a pedirlos con «Agrupar con IA».")
     write_outputs(movies, out, source.stem)
     return movies
 

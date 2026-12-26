@@ -14,7 +14,7 @@ a{color:var(--acc)}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 header h1{margin:0;font-size:22px}
 nav{display:flex;gap:6px;flex-wrap:wrap}
-nav a[hidden]{display:none}
+[hidden]{display:none!important}
 #nav-account{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 nav a{padding:7px 14px;border-radius:999px;text-decoration:none;color:var(--fg);background:var(--card)}
 nav a.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
@@ -23,7 +23,7 @@ nav a.on{background:var(--acc);color:var(--acc-fg);font-weight:600}
 .drop{border:2px dashed var(--mute);border-radius:10px;padding:26px;text-align:center;cursor:pointer}
 .drop.over{border-color:var(--acc)}
 label{display:block;margin:12px 0 4px;color:var(--mute);font-size:13px}
-input[type=text],input[type=password],input[type=email],select{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:inherit;font:inherit}
+input[type=text],input[type=password],input[type=email],select,textarea{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:inherit;font:inherit}
 button,.btn{background:var(--acc);color:var(--acc-fg);border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block}
 .btn.alt,button.alt{background:transparent;color:var(--fg);border:1px solid var(--line)}
 button.danger{background:transparent;color:var(--err);border:1px solid var(--err)}
@@ -80,6 +80,12 @@ summary{cursor:pointer}
 .tags .add{border:1px dashed var(--mute);border-radius:999px;padding:1px 10px;color:var(--mute)}
 .tags input{width:150px;padding:2px 10px;border-radius:999px;font-size:12px}
 .group{margin:22px 0 10px}
+textarea{resize:vertical;min-height:64px}
+.place{font-variant-numeric:tabular-nums;color:var(--mute)}
+.groups{max-height:40vh;overflow:auto;margin:12px 0}
+.groups label{display:flex;gap:8px;align-items:center;margin:10px 0 2px;color:var(--fg);font-weight:600;cursor:pointer}
+.groups ul{list-style:none;margin:0;padding:0 0 0 26px;font-size:14px}
+.pick fieldset{margin:14px 0}
 .checks{max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px}
 .checks label{display:flex;gap:8px;margin:0;padding:5px 0;color:var(--fg);font-size:14px;cursor:pointer}
 .voices{margin:0 0 12px}
@@ -244,6 +250,8 @@ h2{font-size:18px;margin:4px 0 12px}
     </fieldset>
     <label for="sp">¿Quiénes hablan? <span class="small">(opcional: se deduce de la presentación; si lo completas, pon a todos, separados por comas)</span></label>
     <input type="text" id="sp" name="speakers" autocomplete="off" placeholder="Fio, Calo">
+    <label for="grouping">¿Cómo quieres agrupar las películas? <span class="small">(opcional: pídelo con tus palabras; también se puede después)</span></label>
+    <textarea id="grouping" name="grouping" rows="2" maxlength="500" placeholder="Por ejemplo: agrupame el ranking de Fiorella"></textarea>
     <div id="tk-field" hidden><label for="tk">Clave de TMDB <span class="small">(themoviedb.org → Ajustes → API: «API Key» o «API Read Access Token»)</span></label>
     <input type="password" id="tk" name="tmdb_api_key" autocomplete="off" placeholder="eyJ… o 32 caracteres"></div>
     <p class="row"><button id="go">Procesar</button> <span id="st" class="mute"></span></p>
@@ -359,7 +367,7 @@ function renameSpeakers(movies, names) {
   return movies.map(m => ({...m, context: text(m.context),
     ...(m.mentions && {mentions: m.mentions.map(q => ({...q, speaker: who(q.speaker), ...(q.before && {before: turns(q.before)}), ...(q.after && {after: turns(q.after)})}))}),
     ...(m.opinions && {opinions: mergeOpinions(m.opinions.map(o => ({...o, speaker: who(o.speaker), says: text(o.says)})))}),
-    ...(m.tags && {tags: [...new Set(m.tags.map(text))]}),
+    ...(m.tags && {tags: [...new Set(m.tags.map(text))]}), ...(m.ranks && {ranks: Object.fromEntries(Object.entries(m.ranks).map(([t, n]) => [text(t), n]))}),
     ...(m.themes && {themes: m.themes.map(t => ({...t, why: text(t.why)}))}),
     ...(m.relations && {relations: m.relations.map(l => ({...l, why: text(l.why)}))})}));
 }
@@ -385,6 +393,7 @@ function mergeMovies(current, added) {
     m.mentions = union(m.mentions, n.mentions, q => q.quote);
     m.themes = union(m.themes, n.themes, t => t.name.toLowerCase());
     m.tags = union(m.tags, n.tags, t => t);
+    m.ranks = {...n.ranks, ...m.ranks};
     m.relations = union(m.relations, n.relations, l => `${l.to}|${l.kind}`);
   }
   return out;
@@ -671,7 +680,7 @@ const sorted = movies => [...movies].sort((a, b) => ORDERS[currentOrder()][1](a,
 
 // ---------- fixing a wrong movie by hand
 // What the podcast said stays; what describes the film is replaced. Influence and saga links were about the wrong film.
-const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "tags", "relations", "order"];
+const PODCAST_FIELDS = ["mentioned_as", "context", "mentions", "opinions", "sentiment", "sentiment_reason", "themes", "tags", "ranks", "relations", "order"];
 function replaceMovie(movies, index, film) {
   const old = movies[index], twin = movies.findIndex((m, i) => i !== index && m.tmdb_id === film.tmdb_id);
   if (old.tmdb_id === film.tmdb_id) return movies.map(m => m === old ? {...m, unsure: false} : m); // it was right
@@ -690,7 +699,7 @@ function replaceMovie(movies, index, film) {
     context: [...new Set([a.context, b.context].filter(Boolean))].join(" "),
     mentions: union(a.mentions, b.mentions, q => q.quote).sort((p, q) => seconds(p.time || 0) - seconds(q.time || 0)),
     opinions, sentiment: opinions.length ? average(opinions.map(o => o.sentiment)) : scores.length ? average(scores) : a.sentiment ?? b.sentiment,
-    themes: union(a.themes, b.themes, t => t.name.toLowerCase()), tags: union(a.tags, b.tags, t => t),
+    themes: union(a.themes, b.themes, t => t.name.toLowerCase()), tags: union(a.tags, b.tags, t => t), ranks: {...b.ranks, ...a.ranks},
     relations: union(a.relations, b.relations, l => `${l.to}|${l.kind}`),
     order: Math.min(a.order || Infinity, b.order || Infinity)};
   if (!Number.isFinite(both.order)) delete both.order;
@@ -769,7 +778,8 @@ const cleanTag = (name, known) => { // reuses the spelling of an existing tag
   const tag = String(name).trim().replace(/\s+/g, " ").slice(0, MAX_TAG).trim();
   return known.find(t => t.toLowerCase() === tag.toLowerCase()) || tag;
 };
-const withTags = (m, tags) => ({...m, tags: [...new Set(tags.filter(Boolean))]});
+const rankOf = (m, tag) => m.ranks && Object.hasOwn(m.ranks, tag) ? m.ranks[tag] : NaN; // place in a tag that is a ranking
+const withTags = (m, tags, ranks = m.ranks) => ({...m, tags: [...new Set(tags.filter(Boolean))], ranks: Object.fromEntries(Object.entries(ranks || {}).filter(([t]) => tags.includes(t)))});
 function tagBarHtml(movies, editable) {
   const tags = tagsOf(movies), untagged = movies.filter(m => hasTag(m, "")).length, one = tagView.size === 1 && !tagView.has(REVIEW) && [...tagView][0];
   const review = movies.filter(m => hasTag(m, REVIEW)).length;
@@ -778,12 +788,12 @@ function tagBarHtml(movies, editable) {
   const themes = !tags.length && movies.some(m => m.themes?.length);
   return `<div class="tagbar" role="group" aria-label="Filtrar por tag">
     ${tags.length || review ? `<button data-all aria-pressed="${!tagView.size}">Todas <span>${movies.length}</span></button>${tags.map(t => pill(t, t, movies.filter(m => hasTag(m, t)).length)).join("")}${tags.length && untagged ? pill("", "Sin tag", untagged) : ""}${review && editable ? pill(REVIEW, "Para revisar", review) : ""}` : ""}
-    ${editable ? `${one ? `<button class="edit" data-edit-tag="${esc(one)}">Editar «${esc(one)}»</button>` : ""}<button class="edit" data-edit-tag="">+ Nuevo tag</button>` : ""}
+    ${editable ? `${one ? `<button class="edit" data-edit-tag="${esc(one)}">Editar «${esc(one)}»</button>` : ""}<button class="edit" data-edit-tag="">+ Nuevo tag</button><button class="edit" data-ask>✨ Agrupar con IA</button>` : ""}
     ${editable && themes ? `<button class="edit" data-themes>Crear tags desde los temas</button>` : ""}
     ${tags.length && moviesTab === "cards" ? `<label><input type="checkbox" class="grouped" ${stored("grouped") === "1" ? "checked" : ""}> Agrupar por tag</label>` : ""}</div>`;
 }
 const cardTags = (m, index, editable) => m.tags?.length || editable ? `<div class="chips tags">${(m.tags || []).map(t =>
-  `<span class="chip"><button data-filter="${esc(t)}" title="Ver las de este tag">${esc(t)}</button>${editable ? `<button data-untag="${index}" data-name="${esc(t)}" aria-label="Quitar el tag ${esc(t)}">×</button>` : ""}</span>`).join("")}${editable ? `<button class="add" data-add-tag="${index}">+ Tag</button>` : ""}</div>` : "";
+  `<span class="chip"><button data-filter="${esc(t)}" title="Ver las de este tag">${esc(t)}${rankOf(m, t) ? ` <b>#${esc(rankOf(m, t))}</b>` : ""}</button>${editable ? `<button data-untag="${index}" data-name="${esc(t)}" aria-label="Quitar el tag ${esc(t)}">×</button>` : ""}</span>`).join("")}${editable ? `<button class="add" data-add-tag="${index}">+ Tag</button>` : ""}</div>` : "";
 
 // Creates or edits a tag: its name and the movies that have it. onSave(movies) returns false when it couldn't be stored.
 function editTag(old, movies, onSave) {
@@ -805,7 +815,7 @@ function editTag(old, movies, onSave) {
     buttons.forEach(b => b.disabled = true);
     const next = movies.map((m, i) => {
       const rest = (m.tags || []).filter(t => t !== old && t !== tag);
-      return chosen.has(i) ? withTags(m, [...rest, tag]) : rest.length === (m.tags || []).length ? m : withTags(m, rest);
+      return chosen.has(i) ? withTags(m, [...rest, tag], {...m.ranks, ...(old && rankOf(m, old) && {[tag]: rankOf(m, old)})}) : rest.length === (m.tags || []).length ? m : withTags(m, rest);
     });
     tagView = new Set(tag && old ? [tag] : []);
     if (await onSave(next) !== false) return leave();
@@ -824,7 +834,74 @@ function editTag(old, movies, onSave) {
   box.showModal();
 }
 
-function mountMovies(el, movies, onChange, removable = false) {
+// Groups made by the AI from a request in plain words. They are shown first, and kept as tags if they are right.
+// `transcript()` gets what was said, when there is one; a list only has the quotes in its cards.
+let lastRequest = "";
+async function askGroups(movies, onSave, transcript) {
+  const box = document.createElement("dialog"), people = speakersOf(movies).filter(n => !/^Voz \d+$/.test(n));
+  box.className = "pick"; box.setAttribute("aria-label", "Agrupar con IA");
+  box.innerHTML = `<h2>Agrupar con IA</h2><form>
+    <label for="req">¿Cómo quieres agruparlas?</label>
+    <textarea id="req" rows="3" maxlength="500" required placeholder="Por ejemplo: agrupame el ranking de ${esc(people[0] || "Fiorella")}">${esc(lastRequest)}</textarea>
+    <p class="small mute">También: «las que recomiendan y las que no», «por década», «las que no vieron»…</p>
+    <div class="slot"></div>
+    <p class="say small mute" role="status"></p><div class="groups" hidden></div>
+    <p class="row"><button name="ask">Agrupar</button><button type="button" data-keep hidden>Guardar como tags</button><button type="button" class="alt" data-close>Cancelar</button></p></form>`;
+  $(".slot", box).replaceWith($("#tpl-new").content.querySelector(".ai").cloneNode(true));
+  $("legend", box).textContent = "¿Con qué IA?";
+  document.body.append(box);
+  const request = $("#req", box), out = $(".groups", box), keep = $("[data-keep]", box), go = $("[name=ask]", box);
+  const tell = (text, bad) => { const say = $(".say", box); say.className = `say small ${bad ? "err" : "mute"}`; say.textContent = text; };
+  const leave = () => box.close();
+  let groups = [], open = true;
+  addEventListener("hashchange", leave);
+  box.onclose = () => { open = false; removeEventListener("hashchange", leave); box.remove(); };
+  $("[data-close]", box).onclick = leave;
+  box.showModal(); request.focus();
+  try { config = await api("/api/config"); } catch (e) { return tell(e.message, true); }
+  let said = "";
+  if (transcript) try { said = await transcript(); } catch {} // the quotes are still there
+  if (!open) return;
+  length = {ask: said.length + JSON.stringify(movies.map(m => [m.context, m.opinions, m.cast, said ? "" : m.mentions])).length + 4000};
+  drawProviders();
+  $("form", box).onsubmit = async ev => {
+    ev.preventDefault();
+    if (!request.value.trim()) return tell("Escribe cómo quieres agruparlas", true);
+    if (!provider) return tell("Elige qué IA quieres usar", true);
+    lastRequest = request.value.trim();
+    go.disabled = true; keep.hidden = out.hidden = true;
+    tell("Armando los grupos… Puede tardar un minuto.");
+    try {
+      const answer = await api("/api/group", {method: "POST", body: JSON.stringify({request: lastRequest, movies, transcript: said, llm: $("#llm").value, llm_api_key: $("#lk").value.trim()})});
+      const known = tagsOf(movies);
+      groups = answer.groups.map(g => ({...g, name: cleanTag(g.name, known)}));
+      tell([answer.note, answer.cost ? `Costó ${usd(answer.cost)}.` : ""].filter(Boolean).join(" ") || "Listo", !groups.length);
+      out.innerHTML = groups.map((g, i) => `<label><input type="checkbox" value="${i}" checked> <span>${esc(g.name)} <span class="mute">${g.movies.length}</span></span></label>
+        <ul>${g.movies.map(({index, position}) => `<li>${position ? `<span class="place">${esc(position)}.</span> ` : ""}${esc(movies[index].title || movies[index].mentioned_as)}</li>`).join("")}</ul>`).join("");
+      keep.hidden = out.hidden = !groups.length;
+      go.textContent = "Volver a agrupar"; go.classList.add("alt");
+    } catch (e) { tell(e.message, true); }
+    go.disabled = false;
+  };
+  keep.onclick = async () => {
+    const chosen = [...out.querySelectorAll(":checked")].map(c => groups[c.value]);
+    if (!chosen.length) return tell("Marca al menos un grupo", true);
+    const names = chosen.map(g => g.name), before = tagView, buttons = box.querySelectorAll("button");
+    const next = movies.map((m, i) => { // a group with the name of a tag takes its place
+      const mine = chosen.filter(g => g.movies.some(x => x.index === i)), had = (m.tags || []).filter(t => !names.includes(t));
+      if (!mine.length && had.length === (m.tags || []).length) return m;
+      const places = mine.map(g => [g.name, g.movies.find(x => x.index === i).position]).filter(([, n]) => n);
+      return withTags(m, [...had, ...mine.map(g => g.name)], {...withTags(m, had).ranks, ...Object.fromEntries(places)});
+    });
+    buttons.forEach(b => b.disabled = true);
+    tagView = new Set(names); moviesTab = "cards";
+    if (names.length > 1) stored("grouped", "1");
+    if (await onSave(next) !== false) return leave();
+    tagView = before; tell("No se pudo guardar el cambio. Inténtalo de nuevo.", true); buttons.forEach(b => b.disabled = false);
+  };
+}
+
+function mountMovies(el, movies, onChange, removable = false, transcript = null) {
   const draw = () => {
     tagView = new Set([...tagView].filter(t => movies.some(m => hasTag(m, t)))); // some may be gone after an edit
     const keep = m => !tagView.size || [...tagView].some(t => hasTag(m, t));
@@ -846,6 +923,7 @@ function mountMovies(el, movies, onChange, removable = false) {
         const b = ev.target.closest("button"), at = b?.dataset.filter;
         if (!b) return;
         if (b.dataset.editTag !== undefined) return editTag(b.dataset.editTag, movies, onChange);
+        if (b.dataset.ask !== undefined) return askGroups(movies, onChange, transcript);
         if (b.dataset.themes !== undefined) return onChange(movies.map(m => m.themes?.length ? withTags(m, m.themes.map(t => cleanTag(t.name, []))) : m));
         if (at === undefined) tagView = new Set(); else if (!tagView.delete(at)) tagView.add(at);
         draw();
@@ -855,7 +933,7 @@ function mountMovies(el, movies, onChange, removable = false) {
     }
     if (moviesTab === "map") return showMap(pane, movies.filter(keep), id => { moviesTab = "cards"; draw(); flashCard(id); });
     $(".order", el).onchange = ev => { stored("order", ev.target.value); draw(); $(".order", el).focus(); };
-    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange, keep, groups: stored("grouped") === "1" && tagsOf(movies).length && !tagView.has(REVIEW) ? [...tagsOf(movies), ""].filter(t => !tagView.size || tagView.has(t)) : null});
+    pane.innerHTML = moviesHtml(movies, {removable, fixable: !!onChange, keep, ranking: tagView.size === 1 ? [...tagView][0] : "", groups: stored("grouped") === "1" && tagsOf(movies).length && !tagView.has(REVIEW) ? [...tagsOf(movies), ""].filter(t => !tagView.size || tagView.has(t)) : null});
     pane.querySelectorAll("[data-right]").forEach(b => b.onclick = () => onChange(replaceMovie(movies, Number(b.dataset.right), movies[b.dataset.right])));
     pane.querySelectorAll("[data-filter]").forEach(b => b.onclick = () => { tagView = new Set([b.dataset.filter]); draw(); bar.scrollIntoView({block: "nearest"}); });
     pane.querySelectorAll("[data-untag]").forEach(b => b.onclick = () =>
@@ -921,12 +999,12 @@ function movieCard(m, {removable = false, fixable = false, index = 0} = {}) {
 }
 
 function moviesHtml(movies, opts = {}) {
-  const {keep = () => true, groups} = opts;
+  const {keep = () => true, groups, ranking = ""} = opts; // `ranking`: the only tag on show, which may have its own order
   if (groups) return groups.map(tag => {
     const inside = movies.filter(m => hasTag(m, tag)).length;
-    return inside ? `<h2 class="group">${esc(tag || "Sin tag")} <span class="mute">${inside}</span></h2>${moviesHtml(movies, {...opts, groups: null, keep: m => hasTag(m, tag)})}` : "";
+    return inside ? `<h2 class="group">${esc(tag || "Sin tag")} <span class="mute">${inside}</span></h2>${moviesHtml(movies, {...opts, groups: null, ranking: tag, keep: m => hasTag(m, tag)})}` : "";
   }).join("");
-  const all = sorted(movies).filter(keep).map(m => [m, movies.indexOf(m)]);
+  const all = sorted(movies).filter(keep).sort(byNumber(m => rankOf(m, ranking))).map(m => [m, movies.indexOf(m)]);
   const ok = all.filter(([m]) => m.matched !== false), bad = all.filter(([m]) => m.matched === false);
   let h = ok.map(([m, i]) => movieCard(m, {...opts, index: i})).join("") || (bad.length ? "" : `<p class="mute">No se encontraron películas.</p>`);
   if (bad.length) h += `<div class="card"><h2>Sin identificar</h2><ul>${bad.map(([m, i]) => `<li><b>${esc(m.mentioned_as || m.title)}</b>${opts.fixable ? ` ${fixButton(i, "Identificar")}` : ""}${cardTags(m, i, opts.fixable)}${mentionHtml(m)}</li>`).join("")}</ul></div>`;
@@ -960,6 +1038,7 @@ function cleanMovie(m) {
   if (!m || typeof m !== "object" || Array.isArray(m) || !(m.title || m.mentioned_as)) throw new Error("contiene películas no válidas");
   return Object.fromEntries(Object.entries(m).flatMap(([k, v]) => {
     if (OBJECT_FIELDS[k]) return Array.isArray(v) ? [[k, v.map(OBJECT_FIELDS[k]).filter(Boolean)]] : [];
+    if (k === "ranks") return v && typeof v === "object" ? [[k, Object.fromEntries(Object.entries(v).filter(([, n]) => Number.isInteger(n) && n > 0))]] : [];
     if (k === "sentiment") return v === null || Number.isFinite(v) ? [[k, v]] : [];
     if (ARRAY_FIELDS.includes(k)) return Array.isArray(v) ? [[k, v.map(String)]] : [];
     if (v && typeof v === "object") return [];
@@ -1078,6 +1157,7 @@ async function showNew() {
   $("#f").onsubmit = submitJob;
   drawJob();
   if (me.user) { $("#byrow").hidden = true; $("#signed").innerHTML = `Lo firmarás como <b>${esc(nameOf(me.user))}</b> (<a href="/#/account">cambiar</a>).`; }
+  $("#grouping").oninput = showCost;
   $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
   try {
     const names = [...new Set((await api("/api/analyses")).analyses.map(a => a.podcast).filter(Boolean))];
@@ -1089,18 +1169,20 @@ async function showNew() {
 let config = {providers: [], keys_on_server: {}};
 let provider = null; // the chosen platform
 const typedKeys = {}; // by platform, so switching back and forth keeps them (only in this tab)
-let length = null; // of the chosen audio: {minutes} or, for a .txt, {chars}
+let length = null; // of the chosen audio: {minutes} or, for a .txt, {chars}; {ask}: characters of a single question
 const usd = v => v < .01 ? "menos de US$0,01" : "US$" + v.toLocaleString("es", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
 // Rough on purpose: the real cost depends on how much people talk and how many movies they name.
 // Mirrors the calls in podcast_movies.py: one per 30,000 characters, one for the relations, one for the voices' names; the third one below picks each movie among TMDB's candidates.
 const offPeak = d => [0, 6].includes(d.getUTCDay()) || !(d.getUTCHours() >= 1 && d.getUTCHours() < 4 || d.getUTCHours() >= 6 && d.getUTCHours() < 10); // same as off_peak() in Python
-function estimate(m, {minutes, chars}) {
+function estimate(m, {minutes, chars, ask}) {
   const today = new Date().toISOString().slice(0, 10), price = m.prices.filter(p => (p.from || "") <= today).at(-1);
   if (!price) return null;
-  const text = chars ?? minutes * 1150, parts = Math.max(1, Math.ceil(text / 30000));
+  const text = chars ?? ask ?? minutes * 1150, parts = Math.max(1, Math.ceil(text / 30000));
   const calls = [...Array(parts).fill([text / parts + 4500, 5000]), [text + 6000, 4000], [parts * 40000, 2000 * parts]]; // [characters in, tokens out]
-  if (chars === undefined) calls.push([text + 2500, 1500]);
+  if ($("#grouping")?.value.trim()) calls.push([text + 15000, 2000]);
+  if (ask) calls.splice(0, Infinity, [ask, 2000]);
+  else if (chars === undefined) calls.push([text + 2500, 1500]);
   return calls.reduce((sum, [c, out]) => {
     const tokens = c * m.tokens_per_char, p = price.over && tokens > price.over.tokens ? price.over : price;
     return sum + (tokens * p.in + out * p.out) / 1e6;
@@ -1110,7 +1192,7 @@ function estimate(m, {minutes, chars}) {
 function drawProviders() {
   $("#providers").innerHTML = config.providers.map(p =>
     `<label><input type="radio" name="provider" value="${esc(p.id)}"> ${esc(p.name)}</label>`).join("");
-  $("#tk-field").hidden = !!config.keys_on_server.tmdb;
+  if ($("#tk-field")) $("#tk-field").hidden = !!config.keys_on_server.tmdb;
   $("#providers").onchange = ev => { stored("provider", ev.target.value); pickProvider(ev.target.value); };
   $("#lk").oninput = () => { typedKeys[provider.id] = $("#lk").value; };
   $("#llm").onchange = () => { stored(`llm-${provider.id}`, $("#llm").value); showCost(); };
@@ -1141,7 +1223,7 @@ function showCost() {
     sel.options[i].textContent = [m.name + (m.note ? ` (${m.note})` : ""), cost !== null && `≈ ${usd(cost)}`].filter(Boolean).join(" · ");
   });
   const cost = estimate(provider.models[sel.selectedIndex], known);
-  const what = !length ? "una hora de audio" : length.chars ? "esta transcripción" : `este episodio de ${Math.max(1, Math.round(length.minutes))} min`;
+  const what = !length ? "una hora de audio" : length.ask ? "esta consulta" : length.chars ? "esta transcripción" : `este episodio de ${Math.max(1, Math.round(length.minutes))} min`;
   $("#cost").textContent = cost === null ? "" : `Costo estimado para ${what}: ≈ ${usd(cost)}. Es aproximado: puede salir la mitad o el doble.`;
 }
 
@@ -1359,6 +1441,7 @@ const whisper = c => c.whisper_model === "cloudflare" ? "Whisper en la nube" : `
 const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Transcripción", c => c.whisper_model ? whisper(c) : SOURCES.text],
   ["IA", c => c.llm_name || c.llm],
+  ["Grupos pedidos", c => c.grouping],
   ["Costo de la IA", c => typeof c.cost === "number" ? usd(c.cost) : ""],
   ["Versión de las instrucciones", c => c.version],
   ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
@@ -1418,7 +1501,7 @@ async function showAnalysis(id) {
         }
         await change("PUT", patch); a.movies = movies; render();
       } catch (e) { say(e.message, "err"); return false; }
-    }), editable);
+    }), editable, async () => (await api(`${url}/transcript`)).transcript);
     $("#copy").onclick = async () => {
       $("#link").select();
       try { await navigator.clipboard.writeText(link); say("Enlace copiado"); } catch { say("Copia el enlace seleccionado"); }
