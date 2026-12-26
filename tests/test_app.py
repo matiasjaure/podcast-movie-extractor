@@ -17,6 +17,7 @@ os.environ.update(ANTHROPIC_API_KEY="test", TMDB_API_KEY="test", DATA_DIR=tempfi
 
 import app as web  # noqa: E402
 import podcast_import as pi  # noqa: E402
+import faster_whisper.audio  # noqa: E402
 import podcast_movies as pm  # noqa: E402
 
 web.ROOT = Path(tempfile.mkdtemp())  # transcripts cached by an earlier run must not leak in
@@ -24,6 +25,7 @@ web.TRANSCRIPTS, web.IMPORTS = web.ROOT / "transcripts", web.ROOT / "imports"
 
 CHOOSE = pm.choose
 TMDB = pm.Tmdb  # the real one, before tests stub it
+DECODE = faster_whisper.audio.decode_audio
 EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
 
 
@@ -405,6 +407,71 @@ class AppTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             listen("import time; time.sleep(60)")
         self.assertIsNotNone(started[0].process.returncode)  # not left running
+
+    def cloud(self, answer):
+        """Stands in for Speech in worker/index.ts. `answer(audio samples, number of the request)` -> (status, segments)."""
+        import base64, io, numpy  # noqa: E401
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        count = iter(range(999))
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = base64.b64decode(self.rfile.read(int(self.headers["Content-Length"])))
+                status, segments = answer(DECODE(io.BytesIO(body)), next(count))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps({"segments": segments}).encode())
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for patch in (mock.patch.object(pm, "CLOUD_URL", f"http://127.0.0.1:{server.server_port}/"), mock.patch.object(pm.time, "sleep")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        # 5 minutes of noise with a silence at 1:50 and another at 3:45
+        audio = numpy.random.default_rng(1).normal(0, .1, 300 * pm.RATE).astype("float32")
+        for second in (110, 225):
+            audio[second * pm.RATE:(second + 1) * pm.RATE] = 0
+        return audio
+
+    def test_cloud_pieces_are_cut_in_silences_and_put_together_in_order(self):
+        lengths = {}
+
+        def answer(audio, n):
+            lengths[round(len(audio) / pm.RATE, 1)] = n
+            if n == 0:
+                return 502, []  # tried again
+            return 200, [{"text": "a b", "words": [{"word": " a", "start": 1, "end": 2}, {"word": " b.", "start": 2, "end": 9999}]}]
+        audio = self.cloud(answer)
+        cuts = pm.pieces(audio)
+        self.assertEqual([c[0] for c in cuts[1:]], [c[1] for c in cuts[:-1]])  # nothing lost
+        for (_, end), silence in zip(cuts, (110, 225)):
+            self.assertTrue(silence < end / pm.RATE < silence + 1, end / pm.RATE)
+        seen = []
+        got = pm.transcribe_in_cloud(audio, lambda *a, **k: seen.append((a, k)))
+        starts = [round(c[0] / pm.RATE, 2) for c in cuts]
+        self.assertEqual([p[0][:2] for p in got], [[round(s + 1, 2), round(s + 2, 2)] for s in starts])
+        self.assertEqual(got[-1][-1], [round(starts[-1] + 2, 2), 300.0, "b."])  # never past its piece
+        self.assertEqual(seen[-1][0][2], 1)
+        self.assertEqual(seen[-1][1]["words"], 6)
+        self.assertEqual(len(lengths), 3)
+        for (a, b), got_length in zip(sorted(cuts, key=lambda c: c[1] - c[0]), sorted(lengths)):
+            self.assertAlmostEqual((b - a) / pm.RATE, got_length, delta=.2)
+
+    def test_when_the_cloud_fails_the_server_transcribes(self):
+        import faster_whisper.audio
+        for answer in (lambda a, n: (502, []), lambda a, n: (200, []), lambda a, n: (200, [{"text": "hola"}])):
+            audio = self.cloud(answer)
+            faster_whisper.audio.decode_audio = lambda path: audio
+            seen, warnings, cache = [], [], Path(tempfile.mkdtemp())
+            text = pm.listen(Path("x.mp3"), pm.CLOUD, 0, cache, lambda *a, **k: seen.append(k), warnings.append)
+            self.assertEqual(text, "[0:00:00] Voz 1: hablamos de Chihiro")
+            self.assertEqual(len(warnings), 1)
+            self.assertIn({"whisper": pm.LOCAL_MODEL}, seen)
+            self.assertEqual(sorted(p.name for p in cache.iterdir()), ["voices-0.json", f"words-{pm.LOCAL_MODEL}.json"])
 
     def test_long_stretches_are_cut_into_phrases(self):
         w = lambda *words: [[i, i + .9, x] for i, x in enumerate(words)]  # noqa: E731

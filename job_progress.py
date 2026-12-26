@@ -22,7 +22,8 @@ TEXT_ONLY = ("extract", "tmdb", "relate")
 FIXED = {"download": 15, "names": 15, "tmdb": 25, "relate": 25}  # seconds, first guesses
 # First guesses, x length of the audio on 8 cores, 5 of which transcribe while the other 3 tell the voices apart.
 WHISPER = {"tiny": 0.02, "base": 0.03, "small": 0.06, "medium": 0.14, "large-v3-turbo": 0.14, "large-v3": 0.3}
-VOICES = 0.02  # what is left of it by then
+WHISPER["cloudflare"] = 0.02
+VOICES = {"cloudflare": 0.05}  # what is left of it by then: almost nothing (0.02), unless the cloud transcribes
 CORES = os.cpu_count() or 1
 PART_SECONDS = 25  # one LLM call, which covers about 26 minutes of audio; 4 at once
 PART_AUDIO = 26 * 60
@@ -57,6 +58,7 @@ class Progress:
             now = self.clock()
             if self.started is None:
                 self.started = now
+            self.whisper = facts.pop("whisper", self.whisper)  # it had to use another one
             self.facts.update({k: v for k, v in facts.items() if v})
             if stage in self.stages and self.stages.index(stage) > self.current:
                 self._close(now)
@@ -84,8 +86,9 @@ class Progress:
         if stage == "extract":
             return PART_SECONDS * -(-self.facts.get("parts", max(1, -(-audio // PART_AUDIO))) // 4)
         if stage in ("transcribe", "voices"):
-            rate = WHISPER.get(self.whisper, 0.14) if stage == "transcribe" else VOICES
-            return audio * measured.get((stage, self.whisper), rate * 8 / CORES)
+            rate = WHISPER.get(self.whisper, 0.14) if stage == "transcribe" else VOICES.get(self.whisper, 0.02)
+            slower = 1 if (stage, self.whisper) == ("transcribe", "cloudflare") else 8 / CORES
+            return audio * measured.get((stage, self.whisper), rate * slower)
         return FIXED[stage]
 
     def _remaining(self, now: float) -> float:

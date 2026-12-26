@@ -12,12 +12,14 @@
  * A finished job is copied from the container to storage by collect(): when the browser asks
  * for its status or, if nobody does (closed tab), by an alarm.
  *
+ * The container sends the audio back here in pieces, to Speech, which has Workers AI transcribe them.
+ *
  * Accounts are in ./auth.ts. With sign-in on, anybody can look at analyses; everything else takes an account, and
  * lists are private to theirs. The default export checks the session before anything reaches the container.
  *
  * The lists and analyses APIs mirror the Flask implementation in ../app.py (used locally, without accounts).
  */
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import PAGE from "../static/index.html";
 import PROVIDERS from "../static/llms.json";
 import { Accounts, json, sha256, SIGN_IN, type AuthEnv, type User } from "./auth";
@@ -25,6 +27,7 @@ import { Accounts, json, sha256, SIGN_IN, type AuthEnv, type User } from "./auth
 interface Env extends AuthEnv {
   APP: DurableObjectNamespace<App>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
+  AI: Ai;
   // Optional secrets (`wrangler secret put …`). The form asks visitors for whichever one is missing.
   ANTHROPIC_API_KEY?: string;
   GEMINI_API_KEY?: string;
@@ -34,14 +37,39 @@ interface Env extends AuthEnv {
   WHISPER_MODEL?: string;
 }
 
+declare global {
+  namespace Cloudflare {
+    interface GlobalProps { mainModule: typeof import("./index") } // gives ctx.exports its types
+  }
+}
+
 const PORT = 8080;
 // CPU is billed by use, so more cores finish sooner for about the same money. Memory is billed while it is awake.
 const INSTANCE = { vcpu: 8, memoryMib: 12288, diskMb: 16000 };
+const SPEECH_HOST = "transcribe.internal"; // only exists inside the container
+const MAX_SPEECH = 8_000_000; // base64; the app sends about 1.3 MB for two minutes
 const IDLE_MS = 30 * 60 * 1000; // the results page polls, so a running job keeps it awake
 const PASS_THROUGH = ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "TMDB_API_KEY", "WHISPER_MODEL"] as const;
 const MAX_NAME = 120;
 const MAX_MOVIES = 1000;
 const MAX_BYTES = 2_000_000;
+
+/** Whisper on Workers AI, for the container alone: it has no public address. The body is a piece of audio in base64. */
+export class Speech extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== "POST") return json({ error: "Método no permitido" }, 405);
+    const audio = await request.text();
+    if (!audio || audio.length > MAX_SPEECH) return json({ error: "Audio no válido" }, 413);
+    try {
+      const { segments = [] } = await this.env.AI.run("@cf/openai/whisper-large-v3-turbo",
+        { audio, language: "es", vad_filter: true, condition_on_previous_text: false });
+      return json({ segments: segments.map(({ text, words }) => ({ text, words })) });
+    } catch (err) {
+      console.error("speech failed", err);
+      return json({ error: String(err) }, 502);
+    }
+  }
+}
 
 type Movie = Record<string, unknown>;
 type Job = { started: number; user: User | null };
@@ -303,6 +331,8 @@ export class App extends DurableObject<Env> {
       const value = this.env[key];
       if (value) env[key] = value;
     }
+    await c.interceptOutboundHttp(SPEECH_HOST, this.ctx.exports.Speech);
+    env.TRANSCRIBE_URL = `http://${SPEECH_HOST}/`;
     c.start({ image: c.images.base, instance: INSTANCE, enableInternet: true, env });
     c.monitor().catch((err) => console.error("container exited", err));
     await c.setInactivityTimeout(IDLE_MS);
@@ -338,6 +368,7 @@ export class App extends DurableObject<Env> {
           deepseek: !!this.env.DEEPSEEK_API_KEY,
           tmdb: !!this.env.TMDB_API_KEY,
         },
+        cloud_speech: true,
       });
 
     try {

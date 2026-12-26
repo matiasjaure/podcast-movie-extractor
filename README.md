@@ -33,7 +33,9 @@ Paste an episode link or upload the file. Links can be:
 | One of `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` | console.anthropic.com, aistudio.google.com, platform.openai.com, platform.deepseek.com | see the estimate in the form |
 | `TMDB_API_KEY` (v3 key or v4 read token) | themoviedb.org → Settings → API | free |
 
-Transcription runs inside the app (faster-whisper), no transcription API needed.
+Run locally, transcription happens inside the app (faster-whisper), no transcription API needed. On Cloudflare it is done
+by Whisper large-v3-turbo on Workers AI (about $0.0005 per minute of audio, after a free daily allowance), several pieces at
+once; if that fails, the container does it itself, more slowly.
 
 ### Progress
 While a job runs the page shows a progress bar, elapsed and remaining time, each stage and what has been found so far

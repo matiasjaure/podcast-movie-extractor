@@ -228,7 +228,7 @@ h2{font-size:18px;margin:4px 0 12px}
     <select name="model" id="model">
       <option value="small">small (el más rápido, menos preciso)</option>
       <option value="medium">medium (el anterior)</option>
-      <option value="large-v3-turbo" selected>large-v3-turbo (recomendado)</option>
+      <option value="large-v3-turbo" selected>large-v3-turbo (buen equilibrio)</option>
       <option value="large-v3">large-v3 (más preciso, lento)</option>
     </select>
     <fieldset class="ai"><legend>¿Qué IA quieres usar para buscar las películas?</legend>
@@ -1057,6 +1057,7 @@ async function showNew() {
   view.replaceChildren($("#tpl-new").content.cloneNode(true));
   try { config = await api("/api/config"); } catch {}
   if (!$("#llm")) return; // user navigated away
+  if (config.cloud_speech) $("#model").prepend(new Option("En la nube de Cloudflare (recomendado, el más rápido)", "cloudflare", true, true));
   drawProviders();
   length = null;
   const file = $("#file"), drop = $("#drop");
@@ -1354,8 +1355,9 @@ function drawJob() {
 // ---------- analyses: one page each (/a/<id>), a board and a comparison
 const SOURCES = {link: "Desde un enlace", file: "Archivo de audio", text: "Transcripción ya hecha"};
 const roughly = s => !s ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : hm(Math.round(s / 60));
+const whisper = c => c.whisper_model === "cloudflare" ? "Whisper en la nube" : `Whisper ${c.whisper_model}`;
 const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
-  ["Transcripción", c => c.whisper_model ? `Whisper ${c.whisper_model}` : SOURCES.text],
+  ["Transcripción", c => c.whisper_model ? whisper(c) : SOURCES.text],
   ["IA", c => c.llm_name || c.llm],
   ["Costo de la IA", c => typeof c.cost === "number" ? usd(c.cost) : ""],
   ["Versión de las instrucciones", c => c.version],
@@ -1486,7 +1488,7 @@ async function showBoard() {
   if (location.hash !== "#/board") return; // user navigated away
   if (!shows.length) { view.innerHTML = `<div class="card"><p>Todavía no hay episodios analizados. Cada análisis que termine aparecerá aquí.</p><a class="btn" href="/#/">Analizar un podcast</a></div>`; return; }
   const row = a => `<li><a href="/a/${esc(a.id)}">${esc(byWhom(a))}</a> <span class="mute">· ${esc(fmtDate(a.created_at))}</span><br>
-    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? `Whisper ${a.config.whisper_model}` : SOURCES.text, a.config.llm_name, (a.config.speakers || []).length && "nombres indicados"].filter(Boolean).map(esc).join(" · ")}</span></li>`;
+    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? whisper(a.config) : SOURCES.text, a.config.llm_name, (a.config.speakers || []).length && "nombres indicados"].filter(Boolean).map(esc).join(" · ")}</span></li>`;
   view.innerHTML = shows.map(s => `<section class="show"><h2>${esc(s.podcast || "Sin podcast indicado")}<span class="small mute" style="font-weight:400">${plural(s.episodes.length, "episodio")}</span></h2>
     <div class="board">${s.episodes.map(as => `<article class="ep"><a class="mini" href="/a/${esc(as[0].id)}" data-mini="${esc(as[0].id)}" aria-label="Ver el mapa de ${esc(as[0].episode)}"></a>
       <div class="in"><h3>${esc(as[0].episode)}</h3>${as.some(a => a.episode_date) ? `<span class="small mute">Publicado el ${esc(fmtDay(as.find(a => a.episode_date).episode_date))}</span>` : ""}

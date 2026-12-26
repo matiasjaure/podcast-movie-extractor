@@ -35,8 +35,8 @@ HERE = Path(__file__).parent
 ROOT = HERE / "out"
 DATA_DIR = Path(os.environ.get("DATA_DIR", HERE / "data"))
 AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".webm", ".mp4", ".txt"}
-MODELS = {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"}
-DEFAULT_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
+MODELS = {"tiny", "base", "small", "medium", "large-v3-turbo", "large-v3", *([pm.CLOUD] if pm.CLOUD_URL else [])}
+DEFAULT_MODEL = pm.CLOUD if pm.CLOUD_URL else pm.LOCAL_MODEL
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", 300)) * 1024 * 1024
@@ -131,7 +131,7 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
         transcript = (out / "transcript.txt").read_text(encoding="utf-8")
         is_text = source.suffix == ".txt"
         config = {"source": "text" if is_text else "link" if audio_url else "file",
-                  "whisper_model": "" if is_text else model, "llm": llm.model, "llm_name": llm.info["name"], "cost": llm.cost,
+                  "whisper_model": "" if is_text else tracker.whisper, "llm": llm.model, "llm_name": llm.info["name"], "cost": llm.cost,
                   "speakers": pm.clean_names(names), "minutes": spoken_minutes(transcript),
                   "seconds": seconds, "reused": reused, "version": pm.PROMPTS_VERSION}
         save_analysis(job_id, about, config, movies, transcript, job.get("warning", ""))
@@ -330,7 +330,7 @@ def config():
         own = next(p for p in providers if p["id"] == pm.provider_of(pm.EXTRACT_MODEL))
         own["models"].append({"id": pm.EXTRACT_MODEL, "name": pm.EXTRACT_MODEL, "prices": []})
     env = {p["id"]: p["key_env"] for p in providers} | {"tmdb": "TMDB_API_KEY"}
-    return jsonify(providers=providers, keys_on_server={k: bool(os.environ.get(v)) for k, v in env.items()})
+    return jsonify(providers=providers, keys_on_server={k: bool(os.environ.get(v)) for k, v in env.items()}, cloud_speech=bool(pm.CLOUD_URL))
 
 
 # ----------------------------------------------------------------- saved lists

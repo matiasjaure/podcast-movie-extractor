@@ -59,6 +59,16 @@ class ProgressTest(unittest.TestCase):
         p("x", "voices")
         self.assertEqual(jp.measured, {("transcribe", "large-v3-turbo"): 0.4})
 
+    def test_a_model_that_took_over_is_the_one_measured(self):
+        p = self.job(audio_seconds=1000)
+        p("x", "transcribe", 0.2)
+        p("x", whisper="small")
+        p("x", "transcribe", 1)
+        self.now = 500
+        p("x", "voices")
+        self.assertEqual(jp.measured, {("transcribe", "small"): 0.5})
+        self.assertNotIn("whisper", p.snapshot()["facts"])
+
 
 if __name__ == "__main__":
     unittest.main()

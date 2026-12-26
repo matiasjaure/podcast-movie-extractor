@@ -15,8 +15,9 @@ Env vars: ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY or DEEPSEEK_API_KEY 
 from __future__ import annotations
 
 import argparse
-import hashlib
+import base64
 import csv
+import hashlib
 import json
 import math
 import os
@@ -370,6 +371,78 @@ def transcribe(audio, model_size: str, progress=no_progress, threads: int = 0) -
     return out
 
 
+CLOUD = "cloudflare"  # Whisper large-v3-turbo on Workers AI, reached through the Worker (see Speech in worker/index.ts)
+CLOUD_URL = os.environ.get("TRANSCRIBE_URL")
+LOCAL_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")  # what is used without the cloud, or if it fails
+RATE = 16000
+
+
+def pieces(audio, seconds: int = 120, look: int = 20) -> list[tuple[int, int]]:
+    """Where to cut the audio: at the quietest moment of the last `look` seconds, so that no word is split."""
+    import numpy as np
+
+    out, start, step = [], 0, RATE // 10
+    while len(audio) - start > (seconds + look) * RATE:
+        end = start + seconds * RATE
+        volume = np.abs(audio[end - look * RATE:end]).reshape(-1, step).mean(axis=1)
+        calm = np.convolve(volume, np.ones(5), "valid")  # half a second
+        cut = end - look * RATE + int(calm.argmin()) * step + 5 * step // 2
+        out.append((start, cut))
+        start = cut
+    return [*out, (start, len(audio))]
+
+
+def to_mp3(audio) -> bytes:
+    import io
+
+    import av
+    import numpy as np
+
+    data = io.BytesIO()
+    with av.open(data, "w", format="mp3") as f:
+        stream = f.add_stream("libmp3lame", rate=RATE, layout="mono", bit_rate=64000)
+        frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(audio, dtype="float32")[None], format="fltp", layout="mono")
+        frame.sample_rate = RATE
+        for x in (frame, None):
+            f.mux(stream.encode(x))
+    return data.getvalue()
+
+
+def transcribe_in_cloud(audio, progress=no_progress) -> list[list]:
+    """Like `transcribe`, with several pieces of the audio at once on Cloudflare's GPUs."""
+    parts, ready = pieces(audio), []
+
+    def ask(part: tuple[int, int]) -> list[list]:
+        body, offset, length = base64.b64encode(to_mp3(audio[slice(*part)])), part[0] / RATE, (part[1] - part[0]) / RATE
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(CLOUD_URL, body), timeout=180) as r:
+                    segments = json.load(r)["segments"]
+                break
+            except (OSError, ValueError):
+                if attempt == 2:
+                    raise
+                time.sleep(2 * 4 ** attempt)
+        words = [[round(offset + min(w[k], length), 2) for k in ("start", "end")] + [w["word"].strip()]
+                 for s in segments for w in s.get("words") or [] if w["word"].strip()]
+        if not words and any(s.get("text", "").strip() for s in segments):
+            raise ValueError("the words came without times")
+        ready.append(len(words))
+        done = len(ready) / len(parts)
+        progress(f"Transcribiendo en la nube… {done:.0%}", "transcribe", done, words=sum(ready), heard=" ".join(w[2] for w in words)[-120:])
+        return words
+
+    progress("Transcribiendo en la nube…", "transcribe")
+    pool = ThreadPoolExecutor(8)
+    try:
+        words = [w for part in pool.map(ask, parts) for w in part]
+    finally:
+        pool.shutdown(cancel_futures=True)
+    if not words:
+        raise ValueError("nothing was heard")
+    return phrases(words)
+
+
 def phrases(words: list[list]) -> list[list]:
     """Cuts a stretch of up to 30 seconds where a sentence ends or somebody pauses, so every line has its own time."""
     out: list[list] = []
@@ -501,10 +574,19 @@ def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn)
     cores, apart = os.cpu_count() or 1, None
     if cores >= PARALLEL_CORES and not words.exists() and not voices.exists():
         # Both at once, with the cores shared out so that they end at about the same time.
-        share = round(cores * 3 / 8)
+        share = cores if model == CLOUD else round(cores * 3 / 8)
         apart = Diarizer(audio(), speakers, share)
-        cores -= share
+        cores = cores - share or cores
     try:
+        if model == CLOUD:
+            try:
+                _cached(words, lambda: transcribe_in_cloud(audio(), progress))
+            except Exception as e:  # out of quota, overloaded…: slower is better than nothing
+                print(f"transcribe_in_cloud: {type(e).__name__}: {e}", file=sys.stderr)
+                warn("La transcripción en la nube falló, así que se hizo en el servidor, que tarda más.")
+                model = LOCAL_MODEL
+                words = cache / f"words-{model}.json"
+                progress("Transcribiendo en el servidor…", whisper=model)
         segments = _cached(words, lambda: transcribe(audio(), model, progress, threads=cores))
         progress("Transcripción lista", words=sum(map(len, segments)), audio_seconds=segments[-1][-1][1] if segments and not samples else 0)
         try:
