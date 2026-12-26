@@ -89,6 +89,8 @@ textarea{resize:vertical;min-height:64px}
 .checks{max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px 10px}
 .checks label{display:flex;gap:8px;margin:0;padding:5px 0;color:var(--fg);font-size:14px;cursor:pointer}
 .voices{margin:0 0 12px}
+.example{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-height:44px;margin-bottom:14px}
+.example:empty{visibility:hidden}
 .voices .row{margin-top:8px}
 .voices input{flex:0 1 150px;min-width:110px}
 .tabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap;align-items:center}
@@ -162,7 +164,7 @@ body:has(.sky.full){overflow:hidden}
 .pills label:has(:checked){background:var(--card2);border-color:var(--acc)}
 .prog h2{margin:0;font-size:17px}
 .prog-h{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
-.prog-h b{font-size:22px;font-variant-numeric:tabular-nums}
+.prog-h b{font-size:22px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .bar{height:10px;border-radius:5px;background:var(--card2);overflow:hidden;margin:10px 0}
 .bar i{display:block;height:100%;border-radius:5px;background:var(--acc);transition:width .8s}
 .bar.wait i{width:30%!important;animation:slide 1.6s ease-in-out infinite alternate}
@@ -216,6 +218,7 @@ h2{font-size:18px;margin:4px 0 12px}
 
 <template id="tpl-new">
   <p class="mute">Pega el enlace de un podcast en español o sube el audio (.mp3, .m4a…) y obtén las películas que se mencionan, con toda su información.</p>
+  <div class="example"></div>
   <form id="f" class="card">
     <label for="link" style="margin-top:0">Enlace del episodio (Spotify, Apple Podcasts, RSS o audio)</label>
     <div class="row"><input type="text" id="link" inputmode="url" autocomplete="off" placeholder="https://open.spotify.com/episode/…"><button type="button" class="alt" id="find">Buscar</button></div>
@@ -1132,7 +1135,11 @@ async function showAccount() {
 }
 
 async function showNew() {
-  if (me.login && !me.user) return showLogin("Para analizar un episodio hace falta una cuenta. El tablero de episodios se puede ver sin entrar.");
+  if (me.login && !me.user) {
+    showLogin("Para analizar un episodio hace falta una cuenta. El tablero de episodios se puede ver sin entrar.");
+    view.insertAdjacentHTML("afterbegin", `<div class="example"></div>`);
+    return showExample();
+  }
   view.replaceChildren($("#tpl-new").content.cloneNode(true));
   try { config = await api("/api/config"); } catch {}
   if (!$("#llm")) return; // user navigated away
@@ -1159,10 +1166,19 @@ async function showNew() {
   if (me.user) { $("#byrow").hidden = true; $("#signed").innerHTML = `Lo firmarás como <b>${esc(nameOf(me.user))}</b> (<a href="/#/account">cambiar</a>).`; }
   $("#grouping").oninput = showCost;
   $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
-  try {
-    const names = [...new Set((await api("/api/analyses")).analyses.map(a => a.podcast).filter(Boolean))];
-    $("#podcasts").innerHTML = names.map(n => `<option value="${esc(n)}">`).join("");
-  } catch {}
+  const done = await showExample();
+  if ($("#podcasts")) $("#podcasts").innerHTML = [...new Set(done.map(a => a.podcast).filter(Boolean))].map(n => `<option value="${esc(n)}">`).join("");
+}
+
+// A finished analysis to look at before having an AI key. The oldest one, so that what others analyze later doesn't replace it.
+async function showExample() {
+  const box = $(".example");
+  let done = [];
+  try { done = (await api("/api/analyses")).analyses; } catch {}
+  const a = done.filter(a => a.movie_count >= 5).pop();
+  if (a) box.innerHTML = `<a class="btn" href="/a/${encodeURIComponent(a.id)}">Ver un ejemplo</a><span class="small mute">${[a.podcast && esc(a.podcast), `${a.movie_count} películas, con quién las nombró y un mapa`].filter(Boolean).join(" · ")}</span>`;
+  else box.hidden = true;
+  return done;
 }
 
 // ---------- LLM choice and what it will cost

@@ -12,6 +12,7 @@ so lists saved by older versions still get a (simpler) map.
 
 Every finished analysis is **saved automatically** with its movies, map, transcript, author, date and settings:
 - **Shareable link** (`/a/<id>`): opens on the map, read-only for everybody else, with a title and poster in chat previews.
+- **Example**: the front page has a "Ver un ejemplo" button that opens the oldest analysis on the board, for visitors without an AI key.
 - **Board** ("Episodios"): every analyzed episode with a thumbnail of its map, grouped by podcast.
 - **Comparison** of two analyses of the same episode: settings, movies only one of them found, and opinions.
 
