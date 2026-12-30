@@ -142,8 +142,10 @@ NAMES_PROMPT = """Abajo tienes la transcripción de un podcast. Cada línea llev
 
 Lo más fiable es el principio del programa: casi siempre se presentan ahí, cada uno por su cuenta («yo soy X») o
 uno presenta a los demás («hoy me acompaña X»). Parte de esa presentación y usa el resto para confirmarla o para
-quien se suma después. La transcripción puede deformar un nombre: si aparece escrito de varias maneras, usa la
-más repetida.
+quien se suma después. Los presentados son quienes conducen: las voces que más hablan son las suyas. En los cambios de
+voz rápidos, como suelen ser las presentaciones, la etiqueta puede cambiar una o dos palabras tarde o temprano, a mitad
+de la frase: fíjate en qué voz dice el nombre y en cuál sigue. La transcripción puede deformar un nombre: si aparece
+escrito de varias maneras, usa la más repetida.
 
 Otras pistas: quien dice «soy X» es X; si una voz llama a otra por su nombre («¿y vos, X?», «gracias, X»), X es la
 OTRA voz, normalmente la que responde. Una persona nombrada puede no estar presente. Da a cada voz el nombre o
@@ -394,6 +396,7 @@ CLOUD = "cloudflare"  # Whisper large-v3-turbo on Workers AI, reached through th
 CLOUD_URL = os.environ.get("TRANSCRIBE_URL")
 LOCAL_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")  # what is used without the cloud, or if it fails
 RATE = 16000
+HOLE = 8  # seconds without a word that are worth a second look
 
 
 def pieces(audio, seconds: int = 120, look: int = 20) -> list[tuple[int, int]]:
@@ -431,7 +434,7 @@ def transcribe_in_cloud(audio, progress=no_progress) -> list[list]:
     """Like `transcribe`, with several pieces of the audio at once on Cloudflare's GPUs."""
     parts, ready = pieces(audio), []
 
-    def ask(part: tuple[int, int]) -> list[list]:
+    def hear(part: tuple[int, int]) -> list[list]:
         body, offset, length = base64.b64encode(to_mp3(audio[slice(*part)])), part[0] / RATE, (part[1] - part[0]) / RATE
         for attempt in range(3):
             try:
@@ -446,6 +449,18 @@ def transcribe_in_cloud(audio, progress=no_progress) -> list[list]:
                  for s in segments for w in s.get("words") or [] if w["word"].strip()]
         if not words and any(s.get("text", "").strip() for s in segments):
             raise ValueError("the words came without times")
+        return words
+
+    def ask(part: tuple[int, int]) -> list[list]:
+        words = hear(part)
+        # The service sometimes jumps over half a minute, above all with music behind (like the introductions at the
+        # start). Asked for on its own, that stretch is heard.
+        edges = [part[0] / RATE, *(t for w in words for t in w[:2]), part[1] / RATE]
+        for start, end in [h for h in zip(edges[::2], edges[1::2]) if words and h[1] - h[0] >= HOLE]:
+            try:
+                words = sorted(words + hear((int(start * RATE), int(end * RATE))))
+            except (OSError, ValueError) as e:  # what we have is still good
+                print(f"hole at {start:.0f}s: {type(e).__name__}: {e}", file=sys.stderr)
         ready.append(len(words))
         done = len(ready) / len(parts)
         progress(f"Transcribiendo en la nube… {done:.0%}", "transcribe", done, words=sum(ready), heard=" ".join(w[2] for w in words)[-120:])
@@ -478,19 +493,63 @@ SEGMENTATION = ("csukuangfj/sherpa-onnx-pyannote-segmentation-3-0", "model.onnx"
 VOICE_PRINT = ("csukuangfj/speaker-embedding-models", "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx")
 
 
-def diarize(audio, speakers: int = 0, progress=no_progress, threads: int = 0) -> list[list]:
-    """Who speaks when: [start, end, voice number]. `speakers`: how many people, 0 = find out. `threads`: 0 = all the cores."""
+SAME_VOICE = .6  # likeness of two voiceprints: one person's are above .7 and two people's below .4
+
+
+def same_people(prints: dict[int, tuple[float, list[float]]]) -> dict[int, int]:
+    """Which voices are one person: {voice: the voice that stands for it}. `prints`: {voice: (seconds, voiceprint)}."""
+    import numpy as np
+
+    unit = lambda x: x / (np.linalg.norm(x) or 1)
+    groups = [([v], seconds * unit(np.asarray(p, float))) for v, (seconds, p) in prints.items()]
+    while len(groups) > 1:
+        like, i, j = max((float(unit(groups[i][1]) @ unit(groups[j][1])), i, j) for j in range(len(groups)) for i in range(j))
+        if like < SAME_VOICE:
+            break
+        b = groups.pop(j)
+        groups[i] = groups[i][0] + b[0], groups[i][1] + b[1]
+    return {v: g[0][0] for g in groups for v in g[0]}
+
+
+def join_voices(audio, turns: list[list], extractor) -> list[list]:
+    """The first separation splits a person in several voices (laughing, shouting, with music behind). Joins them.
+    Asking it for a fixed number of voices is no good: a jingle takes one place and two people share the other."""
+    import numpy as np
+
+    seconds: dict[int, float] = {}
+    for start, end, v in turns:
+        seconds[v] = seconds.get(v, 0) + end - start
+    prints = {}
+    for v, total in seconds.items():
+        sound, left = [], 40.0  # seconds of its longest turns: enough to know a voice
+        for start, end, _ in sorted((t for t in turns if t[2] == v), key=lambda t: t[0] - t[1]):
+            if left > 0:
+                sound.append(audio[int(start * RATE):int(min(end, start + min(left, 10)) * RATE)])
+                left -= min(end - start, 10)
+        stream = extractor.create_stream()
+        stream.accept_waveform(RATE, np.concatenate(sound))
+        stream.input_finished()
+        if total >= 2 and extractor.is_ready(stream):
+            prints[v] = total, extractor.compute(stream)
+    person = same_people(prints)
+    # Without the crumbs, their words go to whoever is speaking around them.
+    return [[start, end, person[v]] for start, end, v in turns if v in person] or turns
+
+
+def diarize(audio, progress=no_progress, threads: int = 0) -> list[list]:
+    """Who speaks when: [start, end, voice number]. `threads`: 0 = all the cores."""
     import sherpa_onnx as so
     from huggingface_hub import hf_hub_download
 
     progress("Distinguiendo las voces…", "voices")
     threads = threads or os.cpu_count() or 1
+    voice_print = so.SpeakerEmbeddingExtractorConfig(model=hf_hub_download(*VOICE_PRINT), num_threads=threads)
     engine = so.OfflineSpeakerDiarization(so.OfflineSpeakerDiarizationConfig(
         segmentation=so.OfflineSpeakerSegmentationModelConfig(
             pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=hf_hub_download(*SEGMENTATION)),
             num_threads=threads),
-        embedding=so.SpeakerEmbeddingExtractorConfig(model=hf_hub_download(*VOICE_PRINT), num_threads=threads),
-        clustering=so.FastClusteringConfig(num_clusters=speakers or -1, threshold=0.7),
+        embedding=voice_print,
+        clustering=so.FastClusteringConfig(num_clusters=-1, threshold=0.7),
         min_duration_on=0.3, min_duration_off=0.5))
 
     def on_chunk(done: int, total: int) -> int:
@@ -498,7 +557,7 @@ def diarize(audio, speakers: int = 0, progress=no_progress, threads: int = 0) ->
         return 0
 
     turns = engine.process(audio, callback=on_chunk).sort_by_start_time()
-    return [[round(t.start, 2), round(t.end, 2), t.speaker] for t in turns]
+    return join_voices(audio, [[round(t.start, 2), round(t.end, 2), t.speaker] for t in turns], so.SpeakerEmbeddingExtractor(voice_print))
 
 
 class Diarizer:
@@ -506,14 +565,14 @@ class Diarizer:
 
     CHILD = """import json, sys, numpy, podcast_movies as pm
 say = lambda x: print("@" + json.dumps(x), flush=True)
-say(pm.diarize(numpy.load(sys.argv[1]), int(sys.argv[2]), lambda message, stage, done=None, **_: done and say(done), int(sys.argv[3])))"""
+say(pm.diarize(numpy.load(sys.argv[1]), lambda message, stage, done=None, **_: done and say(done), int(sys.argv[2])))"""
 
-    def __init__(self, audio, speakers: int, threads: int):
+    def __init__(self, audio, threads: int):
         import numpy
         self.folder = tempfile.TemporaryDirectory()
         numpy.save(f"{self.folder.name}/audio.npy", audio)
         self.done, self.turns = 0.0, None
-        self.process = subprocess.Popen([sys.executable, "-c", self.CHILD, f"{self.folder.name}/audio.npy", str(speakers), str(threads)],
+        self.process = subprocess.Popen([sys.executable, "-c", self.CHILD, f"{self.folder.name}/audio.npy", str(threads)],
                                         cwd=Path(__file__).parent, stdout=subprocess.PIPE, text=True)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -575,9 +634,9 @@ def _cached(path: Path, compute):
 PARALLEL_CORES = 4  # with fewer, transcribing and telling voices apart at once gains nothing
 
 
-def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn) -> str:
-    """audio -> transcript with voices. Each slow step is cached on its own, so retrying with
-    other names or another number of people doesn't transcribe again."""
+def listen(source: Path, model: str, cache: Path, progress, warn) -> str:
+    """audio -> transcript with voices. Each slow step is cached on its own, so retrying
+    doesn't transcribe again."""
     from faster_whisper.audio import decode_audio
 
     samples = []
@@ -589,12 +648,12 @@ def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn)
             progress("Audio listo", audio_seconds=len(samples[0]) / 16000)
         return samples[0]
 
-    words, voices = cache / f"words-{model}.json", cache / f"voices-{speakers}.json"
+    words, voices = cache / f"words-{model}.json", cache / "voices.json"
     cores, apart = os.cpu_count() or 1, None
     if cores >= PARALLEL_CORES and not words.exists() and not voices.exists():
         # Both at once, with the cores shared out so that they end at about the same time.
         share = cores if model == CLOUD else round(cores * 3 / 8)
-        apart = Diarizer(audio(), speakers, share)
+        apart = Diarizer(audio(), share)
         cores = cores - share or cores
     try:
         if model == CLOUD:
@@ -609,7 +668,7 @@ def listen(source: Path, model: str, speakers: int, cache: Path, progress, warn)
         segments = _cached(words, lambda: transcribe(audio(), model, progress, threads=cores))
         progress("Transcripción lista", words=sum(map(len, segments)), audio_seconds=segments[-1][-1][1] if segments and not samples else 0)
         try:
-            turns = _cached(voices, lambda: apart.result(progress) if apart else diarize(audio(), speakers, progress))
+            turns = _cached(voices, lambda: apart.result(progress) if apart else diarize(audio(), progress))
         except Exception as e:  # an unlabelled transcript is still useful
             print(f"diarize: {type(e).__name__}: {e}", file=sys.stderr)
             warn("No se pudieron distinguir las voces, así que no se indica quién dijo cada cosa.")
@@ -625,26 +684,19 @@ def clean_names(names: list[str]) -> list[str]:
     return list(dict.fromkeys(n for n in (re.sub(r"[\s:\[\]]+", " ", x).strip()[:40] for x in names) if n))[:10]
 
 
-def name_voices(transcript: str, names: list[str], llm: Llm | None = None) -> str:
-    """Replaces "Voz N" labels with names, where the conversation makes clear who is who."""
-    label = re.compile(r"^(\[[\d:]+\] )Voz (\d+)(?=: )", re.M)
-    voices = {int(n) for _, n in label.findall(transcript)}
-    if not voices:
+def name_voices(transcript: str, llm: Llm | None = None) -> str:
+    """Replaces "Voz N" labels with names, where the conversation (above all, the introductions) makes clear who is who."""
+    label = re.compile(r"^(\[[\d:]+\] )Voz (\d+): (.*)$", re.M)
+    spoken: dict[int, int] = {}
+    for _, n, text in label.findall(transcript):
+        spoken[int(n)] = spoken.get(int(n), 0) + len(text.split())
+    if not spoken:
         return transcript
-    hint = f"\n\nQuienes hablan son: {', '.join(names)}. Usa esos nombres, escritos así." if names else ""
-    data = (llm or Llm()).ask_json(f"{NAMES_PROMPT}{hint}\n\n<transcripcion>\n{transcript}\n</transcripcion>",
+    shares = ", ".join(f"Voz {v}: {n / (sum(spoken.values()) or 1):.0%}" for v, n in sorted(spoken.items()))
+    data = (llm or Llm()).ask_json(f"{NAMES_PROMPT}\n\nCuánto habla cada una: {shares}\n\n<transcripcion>\n{transcript}\n</transcripcion>",
                                    NAMES_SCHEMA, "voces")
-    spelling = {n.casefold(): n for n in names}
-    who: dict[int, str] = {}
-    for v in data["voices"]:
-        name = (clean_names([v["name"] or ""]) or [""])[0]
-        if v["voice"] in voices and name:
-            who[v["voice"]] = spelling.get(name.casefold(), name)
-    # With everybody identified but one, the voice and the name left over go together.
-    left_voices, left_names = voices - who.keys(), [n for n in names if n not in who.values()]
-    if len(voices) == len(names) and len(left_voices) == len(left_names) == 1:
-        who[left_voices.pop()] = left_names[0]
-    return label.sub(lambda m: m[1] + who.get(int(m[2]), f"Voz {m[2]}"), transcript)
+    who = {v["voice"]: name[0] for v in data["voices"] if v["voice"] in spoken and (name := clean_names([v["name"] or ""]))}
+    return label.sub(lambda m: f"{m[1]}{who.get(int(m[2]), f'Voz {m[2]}')}: {m[3]}", transcript)
 
 
 # ----------------------------------------------------------------- extraction
@@ -1335,23 +1387,22 @@ def write_outputs(movies: list[Movie], out: Path, name: str):
 
 
 def run_pipeline(source: Path, out: Path, model: str = "large-v3-turbo", progress=no_progress,
-                 names: list[str] = (), cache: Path | None = None,
+                 cache: Path | None = None,
                  llm: Llm | None = None, tmdb_key: str | None = None,
                  warn=lambda msg: print(msg, file=sys.stderr), day: str = "", grouping: str = "") -> list[Movie]:
     """audio (.mp3/.m4a/...) or transcript (.txt) -> files in `out`. Returns the movies.
-    `names`: everybody who speaks, if known. `cache`: where the slow audio steps are kept (default: `out`).
+    `cache`: where the slow audio steps are kept (default: `out`).
     `llm` and the TMDB key default to the environment. `day`: when the episode came out, yyyy-mm-dd: it tells new
     movies from old ones with the same name. `grouping`: how to group the movies, in the user's words."""
     llm = llm or Llm()
     out.mkdir(parents=True, exist_ok=True)
-    names = clean_names(names)
     if source.suffix == ".txt":
         transcript = source.read_text(encoding="utf-8")
     else:
-        transcript = listen(source, model, len(names) if len(names) > 1 else 0, cache or out, progress, warn)
+        transcript = listen(source, model, cache or out, progress, warn)
         progress("Averiguando quién es cada voz…", "names")
         try:
-            transcript = name_voices(transcript, names, llm)
+            transcript = name_voices(transcript, llm)
         except Exception as e:  # "Voz 1" is still right, and can be renamed in the page
             print(f"name_voices: {type(e).__name__}: {e}", file=sys.stderr)
             warn("No se pudo averiguar el nombre de cada voz.")
@@ -1384,7 +1435,6 @@ def main():
     ap.add_argument("audio", type=Path, help="audio file: .mp3, .m4a, .wav… (or a .txt transcript to skip transcription)")
     ap.add_argument("-o", "--out", type=Path, help="output dir (default: ./out/<file name>)")
     ap.add_argument("--model", default="large-v3-turbo", help="faster-whisper model: small, medium, large-v3-turbo, large-v3 (default large-v3-turbo)")
-    ap.add_argument("--speakers", default="", help='everybody who speaks, e.g. "Fio, Calo" (default: find out)')
     ap.add_argument("--date", default="", help="when the episode came out, yyyy-mm-dd: helps to pick the right movie")
     ap.add_argument("--llm", default=EXTRACT_MODEL, help=f"{', '.join(LLMS)} (default {EXTRACT_MODEL})")
     args = ap.parse_args()
@@ -1396,7 +1446,7 @@ def main():
 
     out = args.out or Path("out") / args.audio.stem
     run_pipeline(args.audio, out, args.model, lambda m, *_, **__: print(f"\r{m:60}", end="", file=sys.stderr),
-                 names=args.speakers.split(","), llm=llm, day=args.date)
+                 llm=llm, day=args.date)
     print(f"\nDone: {out}/movies.md, movies.csv, movies.json", file=sys.stderr)
     if llm.cost is not None:
         print(f"{llm.info['name']} cost: ${llm.cost:.3f}", file=sys.stderr)

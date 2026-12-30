@@ -62,9 +62,9 @@ class AppTest(unittest.TestCase):
         import faster_whisper.audio
         faster_whisper.audio.decode_audio = lambda path: []
         pm.transcribe = lambda audio, model, progress=None, **_: [[[0, 1, "hablamos"], [1, 2, "de"], [2, 3, "Chihiro"]]]
-        pm.diarize = lambda audio, speakers=0, progress=None: [[0, 3, 0]]
+        pm.diarize = lambda audio, progress=None: [[0, 3, 0]]
         pm.PARALLEL_CORES = 999  # the stubs only exist in this process
-        pm.name_voices = lambda transcript, names, llm=None: transcript
+        pm.name_voices = lambda transcript, llm=None: transcript
         pm.extract_movies = lambda t, progress=None, llm=None, day="": [
             {"title_original": "Spirited Away", "title_mentioned": "Chihiro", "year": 2001, "context": "c"}]
         pm.relate_movies = lambda movies, transcript, llm=None: None
@@ -299,11 +299,29 @@ class AppTest(unittest.TestCase):
     def test_voices_get_names(self):
         t = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola, dijo Voz 1: chau\n[0:00:03] Voz 10: hola"
         self.claude({"voices": [{"voice": 1, "name": "fio"}, {"voice": 2, "name": None}, {"voice": 99, "name": "X"}]})
-        self.assertEqual(NAME(t, ["Fio"]), t.replace("] Voz 1:", "] Fio:"))  # only the label, not the text
-        two = "[0:00:00] Voz 1: soy Fio\n[0:00:02] Voz 2: hola"
-        self.claude({"voices": [{"voice": 1, "name": "Fio"}, {"voice": 2, "name": None}]})
-        self.assertIn("] Calo: hola", NAME(two, ["Fio", "Calo"]))  # the one left over
+        self.assertEqual(NAME(t), t.replace("] Voz 1:", "] fio:"))  # only the label, not the text
+        self.assertEqual(NAME("[0:00:00] Fio: hola"), "[0:00:00] Fio: hola")
         self.assertEqual(pm.clean_names([" Fio ", "", "Ca:lo", "Fio"]), ["Fio", "Ca lo"])
+
+    def test_pieces_of_a_person_are_joined(self):
+        import numpy
+        a, b, jingle = numpy.eye(3)
+        prints = {7: (900, a), 1: (50, .8 * a + .6 * b), 3: (800, 30 * b), 4: (30, .3 * a + .95 * b), 9: (5, jingle)}
+        got = pm.same_people(prints)
+        self.assertEqual(got[1], got[7])
+        self.assertEqual(got[3], got[4])
+        self.assertEqual(len(set(got.values())), 3)  # the jingle doesn't make the two people one
+        self.assertEqual(pm.same_people({}), {})
+
+        class Extractor:  # the "voiceprint" is the loudness: three levels stand for three voices
+            create_stream = lambda self: mock.Mock(accept_waveform=lambda rate, x: setattr(self, "x", x))  # noqa: E731
+            is_ready = lambda self, stream: True  # noqa: E731
+            compute = lambda self, stream: numpy.eye(3)[round(float(self.x.mean()))]  # noqa: E731
+        audio = numpy.repeat([0, 1, 0, 2], 10 * pm.RATE)
+        turns = [[0, 10, 5], [10, 20, 6], [20, 30, 8], [30, 31, 2]]
+        self.assertEqual(pm.join_voices(audio, turns, Extractor()), [[0, 10, 5], [10, 20, 6], [20, 30, 5]])  # and no crumbs
+        self.assertEqual(pm.join_voices(audio, turns[3:], Extractor()), turns[3:])
+        self.assertEqual(pm.join_voices(audio, [], Extractor()), [])
 
     def test_quotes_and_opinions_keep_their_speaker(self):
         t = ("[0:00:01] Fio: a mí Coco me hizo llorar muchísimo la verdad ¿a vos?\n"
@@ -445,7 +463,7 @@ class AppTest(unittest.TestCase):
 
         def listen(child):
             pm.Diarizer.CHILD = child
-            return pm.listen(Path("x.mp3"), "m", 0, Path(tempfile.mkdtemp()), lambda *a, **k: seen.append(a), warnings.append)
+            return pm.listen(Path("x.mp3"), "m", Path(tempfile.mkdtemp()), lambda *a, **k: seen.append(a), warnings.append)
         warnings = []
         text = listen("import time; print('chatter'); print('@0.5', flush=True); time.sleep(.9); print('@[[0, 2, 0], [2, 3, 1]]')")
         self.assertEqual(text, "[0:00:00] Voz 1: hablamos de\n[0:00:02] Voz 2: Chihiro")
@@ -516,17 +534,32 @@ class AppTest(unittest.TestCase):
         for (a, b), got_length in zip(sorted(cuts, key=lambda c: c[1] - c[0]), sorted(lengths)):
             self.assertAlmostEqual((b - a) / pm.RATE, got_length, delta=.2)
 
+    def test_what_the_cloud_jumps_over_is_asked_for_again(self):
+        asked = []
+
+        def answer(audio, n):
+            seconds = round(len(audio) / pm.RATE)
+            asked.append(seconds)
+            if seconds == 39:
+                return 200, [{"text": "soy Fio", "words": [{"word": "soy", "start": 30, "end": 31}, {"word": "Fio", "start": 31, "end": 32}]}]
+            if seconds == 20:
+                return 502, []  # doesn't spoil the rest
+            return 200, [{"text": "x", "words": [{"word": w, "start": s, "end": e} for w, s, e in (("Hola", 0, 7), ("a", 46, 60), ("b", 80, 100))]}]
+        got = pm.transcribe_in_cloud(self.cloud(answer)[:100 * pm.RATE])
+        self.assertEqual([w for p in got for w in p], [[0, 7, "Hola"], [37, 38, "soy"], [38, 39, "Fio"], [46, 60, "a"], [80, 100, "b"]])
+        self.assertEqual(asked, [100, 39, 20, 20, 20])
+
     def test_when_the_cloud_fails_the_server_transcribes(self):
         import faster_whisper.audio
         for answer in (lambda a, n: (502, []), lambda a, n: (200, []), lambda a, n: (200, [{"text": "hola"}])):
             audio = self.cloud(answer)
             faster_whisper.audio.decode_audio = lambda path: audio
             seen, warnings, cache = [], [], Path(tempfile.mkdtemp())
-            text = pm.listen(Path("x.mp3"), pm.CLOUD, 0, cache, lambda *a, **k: seen.append(k), warnings.append)
+            text = pm.listen(Path("x.mp3"), pm.CLOUD, cache, lambda *a, **k: seen.append(k), warnings.append)
             self.assertEqual(text, "[0:00:00] Voz 1: hablamos de Chihiro")
             self.assertEqual(len(warnings), 1)
             self.assertIn({"whisper": pm.LOCAL_MODEL}, seen)
-            self.assertEqual(sorted(p.name for p in cache.iterdir()), ["voices-0.json", f"words-{pm.LOCAL_MODEL}.json"])
+            self.assertEqual(sorted(p.name for p in cache.iterdir()), ["voices.json", f"words-{pm.LOCAL_MODEL}.json"])
 
     def test_long_stretches_are_cut_into_phrases(self):
         w = lambda *words: [[i, i + .9, x] for i, x in enumerate(words)]  # noqa: E731
@@ -743,12 +776,12 @@ class AppTest(unittest.TestCase):
 
     def test_finished_jobs_are_saved_as_analyses(self):
         id_, _ = self.analyze(podcast=" Cine  al fondo ", episode_name="Nolan", episode_date="2026-12-01", analyzed_by="Mati",
-                              speakers="Fio, Calo", model="small", llm="claude-haiku-5-5", llm_api_key="sk-ant-SECRET", tmdb_api_key="SECRET")
+                              model="small", llm="claude-haiku-5-5", llm_api_key="sk-ant-SECRET", tmdb_api_key="SECRET")
         a = self.client.get(f"/api/analyses/{id_}").get_json()
         self.assertEqual([a[k] for k in ("podcast", "episode", "episode_date", "analyzed_by", "movie_count")],
                          ["Cine al fondo", "Nolan", "2026-12-01", "Mati", 1])
-        self.assertEqual({k: a["config"][k] for k in ("source", "whisper_model", "llm", "cost", "speakers", "minutes", "reused")},
-                         {"source": "file", "whisper_model": "small", "llm": "claude-haiku-5-5", "cost": 0, "speakers": ["Fio", "Calo"], "minutes": 1, "reused": False})
+        self.assertEqual({k: a["config"][k] for k in ("source", "whisper_model", "llm", "cost", "minutes", "reused")},
+                         {"source": "file", "whisper_model": "small", "llm": "claude-haiku-5-5", "cost": 0, "minutes": 1, "reused": False})
         self.assertEqual(a["movies"][0]["tmdb_id"], 129)
         listed = next(x for x in self.client.get("/api/analyses").get_json()["analyses"] if x["id"] == id_)
         self.assertNotIn("movies", listed)

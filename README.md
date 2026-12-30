@@ -6,7 +6,7 @@ TMDB rating, trailer and **IMDb** / **Letterboxd** / TMDB links.
 
 Each movie also shows **what the podcast says about it**: context, verbatim quotes with their minute and speaker, and a
 −1…+1 gauge of each person's opinion. Voices are told apart by sound; the LLM then works out their names, mainly from the introductions at the start.
-Writing the names in the form ("Fio, Calo") helps, and they can be corrected afterwards under "Quiénes hablan". The **relationship map** links the movies through shared themes, shared people and direct relations
+They can be corrected afterwards under "Quiénes hablan". The **relationship map** links the movies through shared themes, shared people and direct relations
 (compared in the episode, influence, saga). Themes and relations come from the LLM; shared people come from the TMDB credits,
 so lists saved by older versions still get a (simpler) map.
 
@@ -156,7 +156,6 @@ Letterboxd's API is invite-only, so lists can't be created automatically. After 
 ## Command line
 ```bash
 python podcast_movies.py episodio.mp3        # -> out/episodio/{transcript.txt,movies.md,movies.csv,movies.json}
-python podcast_movies.py episodio.mp3 --speakers "Fio, Calo"   # everybody who speaks
 python podcast_movies.py transcript.txt      # skip transcription
 ```
 

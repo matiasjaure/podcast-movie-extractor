@@ -251,8 +251,6 @@ h2{font-size:18px;margin:4px 0 12px}
         <p id="cost" class="small mute" role="status" style="margin:8px 0 0"></p>
       </div>
     </fieldset>
-    <label for="sp">¿Quiénes hablan? <span class="small">(opcional: se deduce de la presentación; si lo completas, pon a todos, separados por comas)</span></label>
-    <input type="text" id="sp" name="speakers" autocomplete="off" placeholder="Fio, Calo">
     <label for="grouping">¿Cómo quieres agrupar las películas? <span class="small">(opcional: pídelo con tus palabras; también se puede después)</span></label>
     <textarea id="grouping" name="grouping" rows="2" maxlength="500" placeholder="Por ejemplo: agrupame el ranking de Fiorella"></textarea>
     <div id="tk-field" hidden><label for="tk">Clave de TMDB <span class="small">(themoviedb.org → Ajustes → API: «API Key» o «API Read Access Token»)</span></label>
@@ -1165,7 +1163,7 @@ async function showNew() {
   drawJob();
   if (me.user) { $("#byrow").hidden = true; $("#signed").innerHTML = `Lo firmarás como <b>${esc(nameOf(me.user))}</b> (<a href="/#/account">cambiar</a>).`; }
   $("#grouping").oninput = showCost;
-  $("#sp").value = stored("speakers"); $("#by").value = stored("analyzedBy");
+  $("#by").value = stored("analyzedBy");
   const done = await showExample();
   if ($("#podcasts")) $("#podcasts").innerHTML = [...new Set(done.map(a => a.podcast).filter(Boolean))].map(n => `<option value="${esc(n)}">`).join("");
 }
@@ -1317,7 +1315,7 @@ async function submitJob(ev) {
   const form = new FormData($("#f"));
   form.delete("provider"); form.delete("ep");
   if (ep) { form.delete("file"); form.set("episode_url", ep.audio_url); form.set("episode_date", ep.date || ""); if (!form.get("episode_name").trim()) form.set("episode_name", ep.title); }
-  stored("speakers", $("#sp").value.trim()); stored("analyzedBy", $("#by").value.trim());
+  stored("analyzedBy", $("#by").value.trim());
   go.disabled = true; st.className = "mute";
   // Check the API keys first (a couple of seconds) so a bad key never waits for upload + transcription.
   st.textContent = "Comprobando claves…";
@@ -1460,7 +1458,6 @@ const CONFIG_ROWS = [ // [label, text], for the comparison and the analysis page
   ["Grupos pedidos", c => c.grouping],
   ["Costo de la IA", c => typeof c.cost === "number" ? usd(c.cost) : ""],
   ["Versión de las instrucciones", c => c.version],
-  ["Nombres indicados", c => (c.speakers || []).join(", ") || "Ninguno: se dedujeron"],
   ["Origen", c => SOURCES[c.source]],
   ["Duración", c => roughly((c.minutes || 0) * 60)],
   ["Tiempo de proceso", c => c.seconds === undefined ? "" : (roughly(c.seconds) || "Menos de 1 s") + (c.reused ? " (reutilizó la transcripción)" : "")],
@@ -1587,7 +1584,7 @@ async function showBoard() {
   if (location.hash !== "#/board") return; // user navigated away
   if (!shows.length) { view.innerHTML = `<div class="card"><p>Todavía no hay episodios analizados. Cada análisis que termine aparecerá aquí.</p><a class="btn" href="/#/">Analizar un podcast</a></div>`; return; }
   const row = a => `<li><a href="/a/${esc(a.id)}">${esc(byWhom(a))}</a> <span class="mute">· ${esc(fmtDate(a.created_at))}</span><br>
-    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? whisper(a.config) : SOURCES.text, a.config.llm_name, (a.config.speakers || []).length && "nombres indicados"].filter(Boolean).map(esc).join(" · ")}</span></li>`;
+    <span class="small mute">${[plural(a.movie_count, "película"), a.config.whisper_model ? whisper(a.config) : SOURCES.text, a.config.llm_name].filter(Boolean).map(esc).join(" · ")}</span></li>`;
   view.innerHTML = shows.map(s => `<section class="show"><h2>${esc(s.podcast || "Sin podcast indicado")}<span class="small mute" style="font-weight:400">${plural(s.episodes.length, "episodio")}</span></h2>
     <div class="board">${s.episodes.map(as => `<article class="ep"><a class="mini" href="/a/${esc(as[0].id)}" data-mini="${esc(as[0].id)}" aria-label="Ver el mapa de ${esc(as[0].episode)}"></a>
       <div class="in"><h3>${esc(as[0].episode)}</h3>${as.some(a => a.episode_date) ? `<span class="small mute">Publicado el ${esc(fmtDay(as.find(a => a.episode_date).episode_date))}</span>` : ""}

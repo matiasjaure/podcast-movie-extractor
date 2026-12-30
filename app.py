@@ -105,7 +105,7 @@ def imported_audio(audio_url: str, folder: Path, progress) -> Path:
     return audio
 
 
-def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], cache: Path,
+def worker(job_id: str, source: Path, model: str, keys: dict, cache: Path,
            about: dict, audio_url: str | None = None, grouping: str = ""):
     job = jobs[job_id]
     out = ROOT / job_id
@@ -125,14 +125,14 @@ def worker(job_id: str, source: Path, model: str, keys: dict, names: list[str], 
             started, reused = time.monotonic(), (cache / f"words-{model}.json").exists()
             movies = pm.run_pipeline(source, out, model, progress,
                                      warn=lambda m: job.update(warning=f"{job.get('warning', '')} {m}".strip()),
-                                     names=names, cache=cache, day=about["episode_date"], grouping=grouping, **keys)
+                                     cache=cache, day=about["episode_date"], grouping=grouping, **keys)
             seconds = round(time.monotonic() - started)
         movies = [m.to_dict() for m in movies]
         transcript = (out / "transcript.txt").read_text(encoding="utf-8")
         is_text = source.suffix == ".txt"
         config = {"source": "text" if is_text else "link" if audio_url else "file",
                   "whisper_model": "" if is_text else tracker.whisper, "llm": llm.model, "llm_name": llm.info["name"], "cost": llm.cost,
-                  "speakers": pm.clean_names(names), "minutes": spoken_minutes(transcript),
+                  "minutes": spoken_minutes(transcript),
                   "seconds": seconds, "reused": reused, "grouping": grouping, "version": pm.PROMPTS_VERSION}
         save_analysis(job_id, about, config, movies, transcript, job.get("warning", ""))
         tracker.finish()
@@ -261,7 +261,6 @@ def form_text(key: str) -> str:
 def start_job(name: str, source: Path, keys: dict, cache: Path, audio_url: str | None = None):
     job_id = source.parent.name
     model = request.form.get("model") if request.form.get("model") in MODELS else DEFAULT_MODEL
-    names = request.form.get("speakers", "").split(",")
     date = request.form.get("episode_date", "")
     edit_key = secrets.token_hex(16)  # only this browser gets it: the site has no login
     about = {"podcast": form_text("podcast"), "episode": form_text("episode_name") or name,
@@ -273,7 +272,7 @@ def start_job(name: str, source: Path, keys: dict, cache: Path, audio_url: str |
                     "progress": Progress(stages, model, minutes * 60 if 0 < minutes < 6000 else 0),
                     "spent": lambda: keys["llm"].cost}
     grouping = request.form.get("grouping", "").strip()[:pm.MAX_REQUEST]
-    threading.Thread(target=worker, args=(job_id, source, model, keys, names, cache, about, audio_url, grouping), daemon=True).start()
+    threading.Thread(target=worker, args=(job_id, source, model, keys, cache, about, audio_url, grouping), daemon=True).start()
     return jsonify(id=job_id, edit_key=edit_key)
 
 
