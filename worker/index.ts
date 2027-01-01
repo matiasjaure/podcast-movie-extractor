@@ -291,6 +291,12 @@ export class App extends DurableObject<Env> {
     await this.ctx.storage.delete(`job:${id}`);
   }
 
+  /** Forgets a job that won't have a result. The reason goes to the logs: nowhere else is it kept. */
+  private async giveUp(id: string, reason: string): Promise<void> {
+    if (!(await this.ctx.storage.delete(`job:${id}`))) return; // already told
+    console.error("analysis failed:", reason.replace(/\b(sk-|AIza|eyJ)[\w.*-]+/g, "<key>").slice(0, 500));
+  }
+
   private async watchJob(id: string, user: User | null): Promise<void> {
     await this.ctx.storage.put<Job>(`job:${id}`, { started: Date.now(), user });
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + JOB_CHECK_MS);
@@ -302,10 +308,11 @@ export class App extends DurableObject<Env> {
       const id = key.slice(4);
       try {
         // Jobs live in the container's memory: once it stops or the job is too old, there is nothing to wait for.
-        const state = this.container.running && Date.now() - started < JOB_MAX_MS
-          ? ((await (await this.ask(`/api/jobs/${id}`)).json()) as { state: string }).state : "error";
+        const { state, status } = this.container.running && Date.now() - started < JOB_MAX_MS
+          ? ((await (await this.ask(`/api/jobs/${id}`)).json()) as { state: string; status?: string })
+          : { state: "error", status: "the container stopped or the job is too old" };
         if (state === "done") await this.collect(id);
-        else if (state === "error") await this.ctx.storage.delete(key);
+        else if (state === "error") await this.giveUp(id, status ?? "");
       } catch (err) {
         console.error("job check failed", id, err);
       }
@@ -383,10 +390,11 @@ export class App extends DurableObject<Env> {
     const res = await this.container.getTcpPort(PORT).fetch(forwarded);
     const job = url.pathname.match(/^\/api\/jobs(?:\/(\w+))?$/);
     if (job && res.ok) {
-      const data = (await res.clone().json()) as { id?: string; state?: string };
+      const data = (await res.clone().json()) as { id?: string; state?: string; status?: string };
       if (request.method === "POST" && data.id) await this.watchJob(data.id, user);
       // The page only learns that a job is done once its result is stored.
       else if (job[1] && data.state === "done" && (await this.ctx.storage.get(`job:${job[1]}`))) await this.collect(job[1]);
+      else if (job[1] && data.state === "error") await this.giveUp(job[1], data.status ?? "");
     }
     return res;
   }

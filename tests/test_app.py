@@ -26,7 +26,7 @@ web.TRANSCRIPTS, web.IMPORTS = web.ROOT / "transcripts", web.ROOT / "imports"
 CHOOSE = pm.choose
 TMDB = pm.Tmdb  # the real one, before tests stub it
 DECODE = faster_whisper.audio.decode_audio
-EXTRACT, RELATE, NAME = pm.extract_movies, pm.relate_movies, pm.name_voices  # the real ones, before tests stub them
+EXTRACT, RELATE, NAME, TMDB = pm.extract_movies, pm.relate_movies, pm.name_voices, pm.Tmdb  # the real ones, before tests stub them
 
 
 DETAILS = {
@@ -81,12 +81,14 @@ class AppTest(unittest.TestCase):
         calls, queue, real = [], list(answers), anthropic.Anthropic
 
         class FakeClient:
-            def __init__(self, api_key=None):
+            def __init__(self, api_key=None, max_retries=2):
                 self.messages = self
 
-            def create(self, **kw):
+            def stream(self, **kw):
                 calls.append(kw)
-                return NS(stop_reason=stop, usage=NS(input_tokens=1000, output_tokens=2000), content=[NS(type="text", text=json.dumps(queue.pop(0)))])
+                answer = mock.MagicMock()
+                answer.__enter__.return_value.get_final_message = lambda: NS(stop_reason=stop, usage=NS(input_tokens=1000, output_tokens=2000), content=[NS(type="text", text=json.dumps(queue.pop(0)))])
+                return answer
 
         anthropic.Anthropic = FakeClient
         self.addCleanup(setattr, anthropic, "Anthropic", real)
@@ -581,6 +583,26 @@ class AppTest(unittest.TestCase):
             got = EXTRACT("x", llm=Slow())
         self.assertEqual([m["title_mentioned"] for m in got], ["A", "B", "C"])
 
+    def test_a_part_with_too_many_movies_is_read_by_halves(self):
+        asked = []
+
+        class Short:
+            def ask_json(self, prompt, schema, what):
+                lines = prompt.split("<transcripcion>\n")[1].split("\n</transcripcion>")[0].splitlines()
+                asked.append(len(lines))
+                if len(lines) > 2:
+                    raise pm.CutShort("se cortó")
+                return {"movies": [{"title_mentioned": x, "title_original": x, "quotes": [], "opinions": []} for x in lines]}
+        got = EXTRACT("A\nB\nC\nD\nE", llm=Short())
+        self.assertEqual([m["title_mentioned"] for m in got], list("ABCDE"))
+        self.assertEqual(asked, [5, 2, 3, 1, 2])
+
+        class Never:
+            ask_json = mock.Mock(side_effect=pm.CutShort("se cortó"))
+        with self.assertRaisesRegex(RuntimeError, "se cortó"):
+            EXTRACT("\n".join("abcdefghijklmnopq"), llm=Never())
+        self.assertEqual(Never.ask_json.call_count, 4)  # doesn't go on for ever
+
     def test_retry_reuses_transcript(self):
         calls = []
         pm.transcribe = lambda audio, model, progress=None, **_: calls.append(1) or [[[0, 1, "Chihiro"]]]
@@ -630,7 +652,9 @@ class AppTest(unittest.TestCase):
         self.assertAlmostEqual(llm.cost, 0.3 + 0.2 * 2.5)  # thoughts are billed as output
         for reason, error in (("MAX_TOKENS", "se cortó"), ("SAFETY", "rechazó"), ("OTHER", "OTHER")):
             with self.assertRaisesRegex(RuntimeError, error):
-                self.ask("gemini-3.5-flash-lite", answer(reason))
+                self.ask("gemini-3.5-flash-lite", *[answer(reason)] * (2 if reason == "OTHER" else 1))
+        data, _, sent = self.ask("gemini-3.5-flash-lite", answer("OTHER"), answer())  # one bad answer doesn't spoil it
+        self.assertEqual((data, len(sent)), ({"movies": []}, 2))
 
     def test_openai(self):
         def answer(content, status="completed", **extra):
@@ -643,7 +667,7 @@ class AppTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "rechazó"):
             self.ask("gpt-6-luna", answer({"type": "refusal", "refusal": "no"}))
         with self.assertRaisesRegex(RuntimeError, "se cortó"):
-            self.ask("gpt-6-luna", answer(text, "incomplete", incomplete_details={"reason": "max_output_tokens"}))
+            self.ask("gpt-6-luna", *[answer(text, "incomplete", incomplete_details={"reason": "max_output_tokens"})])
 
     def test_deepseek_gets_a_second_try(self):
         def answer(content, reason="stop"):
@@ -657,6 +681,41 @@ class AppTest(unittest.TestCase):
             self.ask("deepseek-flash", answer('{"movies": [{}]}'), answer('{"x": 1}'))
         with self.assertRaisesRegex(RuntimeError, "se cortó"):
             self.ask("deepseek-flash", answer("{", "length"))
+
+    def test_an_overloaded_service_is_given_time(self):
+        import http.client, ssl, urllib.error  # noqa: E401
+
+        def busy(code):
+            return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b'{"error": {"message": "overloaded"}}'))
+
+        def call(*answers, **kw):
+            waits.clear()
+            with mock.patch.object(pm.urllib.request, "urlopen", side_effect=answers), mock.patch.object(pm.time, "sleep", waits.append):
+                return pm._call("google", "x", "k", {}, **kw)
+        waits, fine, fine2 = [], io.BytesIO(b'{"ok": 1}'), io.BytesIO(b'{"ok": 2}')
+        dropped = http.client.RemoteDisconnected("x")
+        self.assertEqual(call(busy(503), dropped, urllib.error.URLError("x"), busy(429), fine), {"ok": 1})
+        self.assertEqual(waits, [5, 15, 30, 60])
+        with self.assertRaisesRegex(pm.ApiError, "overloaded"):
+            call(*[busy(503) for _ in range(5)])
+        with self.assertRaises(http.client.RemoteDisconnected):
+            call(*[dropped] * 5)
+        with self.assertRaises(pm.ApiError):  # no use in asking again
+            call(busy(400))
+        self.assertEqual(waits, [])
+        self.assertEqual(call(ssl.SSLEOFError(), fine2), {"ok": 2})
+        with self.assertRaises(TimeoutError):  # five minutes each: not five times
+            call(TimeoutError(), TimeoutError())
+        waits.clear()
+        with mock.patch.object(pm.urllib.request, "urlopen", side_effect=[busy(429), TimeoutError(), io.BytesIO(b'{"id": 1}'), busy(404)]), \
+                mock.patch.object(pm.time, "sleep", waits.append):
+            self.assertEqual(TMDB("k").get("/movie/1"), {"id": 1})
+            self.assertEqual(waits, [1, 4])
+            with self.assertRaises(urllib.error.HTTPError):  # an answer, not a hiccup
+                TMDB("k").get("/movie/2")
+        with self.assertRaises(pm.ApiError):  # checking a key doesn't wait
+            call(busy(503), tries=1)
+        self.assertEqual(waits, [])
 
     def test_schema_check(self):
         movie = {"title_original": None, "title_mentioned": "Coco", "year": 2017, "context": "c", "quotes": ["q"],

@@ -18,6 +18,7 @@ import argparse
 import base64
 import csv
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -194,25 +195,32 @@ BASES = {"google": "https://generativelanguage.googleapis.com/v1beta", "openai":
          "deepseek": "https://api.deepseek.com"}
 
 
-def _call(provider: str, path: str, key: str, body: dict | None = None, tries: int = 3) -> dict:
-    """One REST call; busy answers (429/5xx) are retried. Anthropic goes through its own SDK."""
+PAUSES = (5, 15, 30, 60)  # seconds between tries: services are often overloaded for a minute, and by then the audio took several
+
+
+def _call(provider: str, path: str, key: str, body: dict | None = None, tries: int = len(PAUSES) + 1) -> dict:
+    """One REST call; busy answers (429/5xx) and lost connections are retried. Anthropic goes through its own SDK."""
     auth = {"x-goog-api-key": key} if provider == "google" else {"Authorization": f"Bearer {key}"}
     req = urllib.request.Request(f"{BASES[provider]}/{path}", method="POST" if body else "GET",
                                  data=json.dumps(body).encode() if body else None,
                                  headers=auth | {"Content-Type": "application/json"})
     for left in reversed(range(tries)):
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=300) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             if left and (e.code == 429 or e.code >= 500):
-                time.sleep(5 * (tries - left))
+                time.sleep(PAUSES[tries - 1 - left])
                 continue
             try:
                 message = json.load(e)["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = e.reason
             raise ApiError(provider, e.code, message) from None
+        except (OSError, http.client.HTTPException) as e:  # the connection died; silently (a timeout), only one more try
+            if not left or isinstance(e, TimeoutError) and left < tries - 1:
+                raise
+            time.sleep(PAUSES[tries - 1 - left])
 
 
 def _type_lists(node):
@@ -244,6 +252,10 @@ def _follows(value, schema: dict) -> bool:
 def off_peak(now: datetime) -> bool:
     """DeepSeek charges half outside these UTC hours (Chinese holidays are off-peak too, but we ignore them)."""
     return now.weekday() >= 5 or not (1 <= now.hour < 4 or 6 <= now.hour < 10)
+
+
+class CutShort(RuntimeError):
+    """The answer didn't fit in the most that a model may write at once."""
 
 
 class Llm:
@@ -281,25 +293,27 @@ class Llm:
             _call(self.provider, f"models/{self.model}", self.key, tries=1)
 
     def ask_json(self, prompt: str, schema: dict, what: str) -> dict:
-        """Asks for an answer that follows `schema`. Only DeepSeek doesn't guarantee it, so it gets a second try."""
+        """Asks for an answer that follows `schema`. A bad one (empty, out of format) gets a second try: usually
+        the next one is good, and giving up would throw away the whole analysis. Not one that is too long (CutShort)."""
         ask = {"anthropic": self._ask_claude, "google": self._ask_gemini, "openai": self._ask_openai,
                "deepseek": self._ask_deepseek}[self.provider]
-        for last in (False, True) if self.provider == "deepseek" else (True,):
+        for last in (False, True):
             text, stop = ask(prompt, schema)
-            self._check_stop(stop, what)
+            if last or stop in ("refusal", "max_tokens"):
+                self._check_stop(stop, what)
             try:
-                data = json.loads(text)
+                data = json.loads(text) if stop == "end_turn" else None
             except ValueError:
                 data = None
             if _follows(data, schema):
                 return data
-            if last:
-                raise RuntimeError(f"El modelo no respondió en el formato pedido ({what})")
+            print(f"bad answer ({what}): {stop}, {len(text)} characters", file=sys.stderr)
+        raise RuntimeError(f"El modelo no respondió en el formato pedido ({what})")
 
     @staticmethod
     def _check_stop(stop: str, what: str) -> None:
         if stop == "max_tokens":
-            raise RuntimeError(f"La respuesta del modelo se cortó ({what})")
+            raise CutShort(f"La respuesta del modelo se cortó ({what})")
         if stop == "refusal":
             raise RuntimeError(f"El modelo rechazó la petición ({what})")
         if stop != "end_turn":
@@ -307,13 +321,18 @@ class Llm:
 
     def _ask_claude(self, prompt: str, schema: dict) -> tuple[str, str]:
         import anthropic
-        # Thinking is on by default and shares max_tokens with the answer, so leave plenty of room.
-        msg = anthropic.Anthropic(api_key=self.key).messages.create(
-            model=self.model,
-            max_tokens=21000,  # the SDK refuses more without streaming
-            output_config={"format": {"type": "json_schema", "schema": schema}},
-            messages=[{"role": "user", "content": prompt}],
-        )
+        client = anthropic.Anthropic(api_key=self.key, max_retries=6)
+        for pause in (*PAUSES[:2], None):  # the SDK only retries what fails before the answer begins
+            try:
+                # Thinking is on by default and shares max_tokens with the answer, so leave plenty of room.
+                with client.messages.stream(model=self.model, max_tokens=64000, messages=[{"role": "user", "content": prompt}],
+                                            output_config={"format": {"type": "json_schema", "schema": schema}}) as answer:
+                    msg = answer.get_final_message()
+                break
+            except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
+                if pause is None or 400 <= getattr(e, "status_code", 0) < 500:
+                    raise
+            time.sleep(pause)
         self._spend(msg.usage.input_tokens, msg.usage.output_tokens)
         return "".join(b.text for b in msg.content if b.type == "text"), msg.stop_reason
 
@@ -887,9 +906,18 @@ def extract_movies(transcript: str, progress=no_progress, llm: Llm | None = None
     speakers = speakers_in(transcript)
     when, ready = f"\n\nEl episodio es del {day}." if day else "", []
 
+    def read(text: str, name: str, halvings: int = 3) -> list[dict]:
+        try:
+            return llm.ask_json(f"{EXTRACT_PROMPT}{when}\n\n<transcripcion>\n{text}\n</transcripcion>", EXTRACT_SCHEMA, name)["movies"]
+        except CutShort:  # so many movies that the answer doesn't fit: half at a time
+            lines = text.splitlines()
+            if not halvings or len(lines) < 2:
+                raise
+            middle = len(lines) // 2
+            return [m for half in (lines[:middle], lines[middle:]) for m in read("\n".join(half), name, halvings - 1)]
+
     def ask(i: int) -> dict:
-        data = llm.ask_json(f"{EXTRACT_PROMPT}{when}\n\n<transcripcion>\n{parts[i]}\n</transcripcion>",
-                            EXTRACT_SCHEMA, f"fragmento {i + 1}/{len(parts)}")
+        data = {"movies": read(parts[i], f"fragmento {i + 1}/{len(parts)}")}
         ready.append(len(data["movies"]))
         report()
         return data
@@ -1022,8 +1050,14 @@ class Tmdb:
         else:
             params["api_key"] = self.key
         url = f"{self.BASE}{path}?{urllib.parse.urlencode(params)}"
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
-            return json.load(r)
+        for pause in (1, 4, 10, None):  # hundreds of requests per episode: one that fails can't spoil the rest
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
+                    return json.load(r)
+            except (OSError, http.client.HTTPException) as e:
+                if pause is None or isinstance(e, urllib.error.HTTPError) and e.code != 429 and e.code < 500:
+                    raise
+            time.sleep(pause)
 
     def search(self, title: str, year: int | None = None) -> list[dict]:
         params = {"query": title, "language": "es-ES", "include_adult": "false"} | ({"year": year} if year else {})
